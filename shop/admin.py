@@ -59,16 +59,44 @@ class ProductSellingUnitInline(admin.TabularInline):
     fields = ['name', 'price', 'quantity_in_base_units', 'is_default', 'is_available']
 
 
+# Admin-only, display-label override -- NOT a model change. Mutates the
+# live Field object's resolved `.verbose_name` (what the changelist column
+# header reads), not its `._verbose_name` constructor arg (what
+# makemigrations actually diffs against) -- confirmed by inspection that
+# `Product._meta.get_field('hide_from_website').deconstruct()` is
+# unaffected by this, so `makemigrations` sees no change. Done because the
+# plain field name alone ("Hide from website") read ambiguously next to
+# is_available's own tick/cross column -- this makes it unmistakable that
+# a ticked box means HIDDEN, not available.
+Product._meta.get_field('hide_from_website').verbose_name = 'Hidden from website?'
+
+
 @admin.register(Product)
 class ProductAdmin(admin.ModelAdmin):
     list_display = ['name', 'category', 'price', 'price_unit', 'pricing_mode',
                      'weight_step', 'is_available', 'hide_from_website', 'is_taxable', 'season',
                      'current_stock_display', 'stock_alert_display', 'origin']
     list_filter = ['category', 'is_available', 'hide_from_website', 'is_taxable', 'pricing_mode', 'origin']
-    list_editable = ['is_available', 'price', 'price_unit', 'origin']
+    list_editable = ['is_available', 'price', 'price_unit', 'origin', 'hide_from_website']
     prepopulated_fields = {'slug': ('name',)}
     search_fields = ['name']
     inlines = [ProductVariantInline, ProductSellingUnitInline]
+    actions = ['hide_from_website_action', 'show_on_website_action']
+
+    def hide_from_website_action(self, request, queryset):
+        # Plain .update() is safe here -- Product has no save() override and
+        # no signal listens for this field (see shop/signals.py, which only
+        # connects InventoryMovement/ProductOrder); hide_from_website only
+        # ever gets READ via ProductQuerySet.public(), never acted on by
+        # anything else.
+        count = queryset.update(hide_from_website=True)
+        self.message_user(request, f'{count} product(s) hidden from the website.')
+    hide_from_website_action.short_description = 'Hide selected products from website'
+
+    def show_on_website_action(self, request, queryset):
+        count = queryset.update(hide_from_website=False)
+        self.message_user(request, f'{count} product(s) shown on the website.')
+    show_on_website_action.short_description = 'Show selected products on website'
 
     def get_queryset(self, request):
         # Annotates a sortable stock figure so clicking the column header

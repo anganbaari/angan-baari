@@ -872,6 +872,66 @@ class WeightedAverageCostTests(TestCase):
         self.assertIsNone(movement.unit_cost)
 
 
+class ProductHideFromWebsiteAdminActionTests(TestCase):
+    """/admin/shop/product/'s "Hide selected products from website" /
+    "Show selected products on website" actions -- each must touch ONLY
+    hide_from_website on ONLY the selected rows, leaving is_available and
+    every unselected product untouched."""
+
+    def setUp(self):
+        self.admin_user = User.objects.create_superuser('siteadmin2', 'admin2@example.com', 'pw')
+        self.client = Client()
+        self.client.login(username='siteadmin2', password='pw')
+        self.category = Category.objects.create(name='Hide Action Test', order=1)
+        self.selected = Product.objects.create(
+            name='Selected Fruit', slug='selected-fruit-hide-test', category=self.category, description='test',
+            price=Decimal('100.00'), pricing_mode='fixed_quantity', is_available=True, hide_from_website=False,
+        )
+        self.untouched = Product.objects.create(
+            name='Untouched Fruit', slug='untouched-fruit-hide-test', category=self.category, description='test',
+            price=Decimal('100.00'), pricing_mode='fixed_quantity', is_available=True, hide_from_website=False,
+        )
+
+    def run_action(self, action, product_ids):
+        url = reverse('admin:shop_product_changelist')
+        return self.client.post(url, {'action': action, '_selected_action': product_ids}, follow=True)
+
+    def test_hide_action_hides_only_selected_product(self):
+        response = self.run_action('hide_from_website_action', [self.selected.id])
+        self.assertEqual(response.status_code, 200)
+        self.selected.refresh_from_db()
+        self.untouched.refresh_from_db()
+        self.assertTrue(self.selected.hide_from_website)
+        self.assertFalse(self.untouched.hide_from_website)
+        # is_available is a completely separate field -- untouched by this action.
+        self.assertTrue(self.selected.is_available)
+        self.assertIn(b'1 product(s) hidden from the website.', response.content)
+
+    def test_show_action_only_affects_selected_product(self):
+        self.selected.hide_from_website = True
+        self.selected.save()
+        self.untouched.hide_from_website = True
+        self.untouched.save()
+
+        response = self.run_action('show_on_website_action', [self.selected.id])
+        self.assertEqual(response.status_code, 200)
+        self.selected.refresh_from_db()
+        self.untouched.refresh_from_db()
+        self.assertFalse(self.selected.hide_from_website)
+        self.assertTrue(self.untouched.hide_from_website)  # not selected -- stays hidden
+        self.assertIn(b'1 product(s) shown on the website.', response.content)
+
+    def test_hide_from_website_is_list_editable(self):
+        """The list-page checkbox column -- separate from the two bulk
+        actions above, both ways to flip this field without opening the
+        product. list_editable renders each row's field as a formset
+        input named "form-<row>-hide_from_website", not just the bare
+        field name (which would also appear in a read-only ✓/✗ column)."""
+        content = self.client.get(reverse('admin:shop_product_changelist')).content.decode()
+        self.assertIn('-hide_from_website"', content)
+        self.assertIn('type="checkbox"', content)
+
+
 class PurchaseBatchTests(TestCase):
     def setUp(self):
         self.admin_user = User.objects.create_superuser('siteadmin', 'admin@example.com', 'pw')
