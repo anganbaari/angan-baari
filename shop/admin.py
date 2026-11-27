@@ -22,6 +22,10 @@ from .models import (
 from .stock import get_stock_table_rows
 from .utils import format_money
 
+# Only these admins are themed, per the admin-theme task's own scope --
+# every other ModelAdmin below stays on plain admin.ModelAdmin.
+from unfold.admin import ModelAdmin as UnfoldModelAdmin
+
 
 class MoneyDisplayWidget(forms.TextInput):
     """Shows the same value it's editing, minus a trailing '.00' -- '80.00'
@@ -35,7 +39,7 @@ class MoneyDisplayWidget(forms.TextInput):
 
 
 @admin.register(Category)
-class CategoryAdmin(admin.ModelAdmin):
+class CategoryAdmin(UnfoldModelAdmin):
     list_display = ['name', 'parent', 'icon', 'order', 'product_count']
     list_editable = ['order', 'icon']
     list_filter = ['parent']
@@ -72,12 +76,29 @@ Product._meta.get_field('hide_from_website').verbose_name = 'Hidden from website
 
 
 @admin.register(Product)
-class ProductAdmin(admin.ModelAdmin):
-    list_display = ['name', 'category', 'price', 'price_unit', 'pricing_mode',
-                     'weight_step', 'is_available', 'hide_from_website', 'is_taxable', 'season',
-                     'current_stock_display', 'stock_alert_display', 'origin']
+class ProductAdmin(UnfoldModelAdmin):
+    # Short labels for the list column only -- the edit page's own dropdown
+    # still shows Product.PRICING_MODE_CHOICES' full descriptive text
+    # unchanged, since this is a display method, not a model/choices change.
+    PRICING_MODE_SHORT_LABELS = {
+        'variable_weight': 'Weighed',
+        'fixed_quantity': 'Per piece',
+        'fixed_weight': 'Animal',
+    }
+
+    list_display = ['name', 'category', 'price', 'price_unit', 'pricing_mode_short',
+                     'current_stock_display', 'is_available', 'hide_from_website',
+                     'stock_alert_display', 'origin']
     list_filter = ['category', 'is_available', 'hide_from_website', 'is_taxable', 'pricing_mode', 'origin']
-    list_editable = ['is_available', 'price', 'price_unit', 'origin', 'hide_from_website']
+    # price_unit dropped from list_editable (step 2) -- as a plain column
+    # instead of a text-input widget, the full value ("per piece") always
+    # renders in full rather than risking truncation inside a narrow input box.
+    list_editable = ['is_available', 'price', 'origin', 'hide_from_website']
+
+    def pricing_mode_short(self, obj):
+        return self.PRICING_MODE_SHORT_LABELS.get(obj.pricing_mode, obj.get_pricing_mode_display())
+    pricing_mode_short.short_description = 'Pricing mode'
+    pricing_mode_short.admin_order_field = 'pricing_mode'
     prepopulated_fields = {'slug': ('name',)}
     search_fields = ['name']
     inlines = [ProductVariantInline, ProductSellingUnitInline]
@@ -213,7 +234,7 @@ class ContactAdmin(admin.ModelAdmin):
 
 
 @admin.register(ProductOrder)
-class OrderAdmin(admin.ModelAdmin):
+class OrderAdmin(UnfoldModelAdmin):
     # `user` is normally set automatically by POST /api/v1/orders/ (a
     # valid token at checkout time) -- shown as a column so it's obvious
     # at a glance which orders are actually linked to an account, and
@@ -355,7 +376,7 @@ class BundleItemInline(admin.TabularInline):
 
 
 @admin.register(Offer)
-class OfferAdmin(admin.ModelAdmin):
+class OfferAdmin(UnfoldModelAdmin):
     list_display = ['title', 'discount_type', 'discount_value', 'category', 'start_date', 'end_date', 'is_active', 'live_status', 'bundle_total_display']
     list_filter = ['discount_type', 'is_active', 'category']
     list_editable = ['is_active']
@@ -377,7 +398,7 @@ class OfferAdmin(admin.ModelAdmin):
 
 
 @admin.register(Coupon)
-class CouponAdmin(admin.ModelAdmin):
+class CouponAdmin(UnfoldModelAdmin):
     list_display = ['code', 'festival_name', 'discount_type', 'discount_value', 'min_order_amount', 'start_date', 'end_date', 'is_active', 'used_count', 'live_status']
     list_filter = ['is_active', 'discount_type']
     list_editable = ['is_active']
@@ -391,7 +412,7 @@ class CouponAdmin(admin.ModelAdmin):
 
 
 @admin.register(InventoryMovement)
-class InventoryMovementAdmin(admin.ModelAdmin):
+class InventoryMovementAdmin(UnfoldModelAdmin):
     list_display = ['created_at', 'product', 'variant', 'movement_type', 'change_display', 'unit_cost', 'source', 'related_order']
     list_filter = ['movement_type', 'source', 'created_at']
     search_fields = ['product__name', 'note', 'related_order__order_number', 'abms_id']
@@ -519,7 +540,7 @@ class POSSaleLineInline(admin.TabularInline):
 
 
 @admin.register(POSSale)
-class POSSaleAdmin(admin.ModelAdmin):
+class POSSaleAdmin(UnfoldModelAdmin):
     list_display = [
         'sale_number', 'cashier', 'customer', 'payment_method', 'is_wholesale', 'coupon', 'discount_amount',
         'round_off_amount', 'total_amount', 'refunded_display', 'created_at', 'receipt_link',
@@ -578,7 +599,7 @@ class RefundLineInline(admin.TabularInline):
 
 
 @admin.register(Refund)
-class RefundAdmin(admin.ModelAdmin):
+class RefundAdmin(UnfoldModelAdmin):
     """Fully read-only -- no add/change/delete, same append-only spirit as
     InventoryMovement/CreditTransaction/POSSale. A refund is created only
     by create_pos_refund() (shop/views.py); editing or deleting one here
@@ -667,7 +688,7 @@ class UserProfileInline(admin.StackedInline):
     fields = ['role', 'staff_number', 'pin']
 
 
-class UserAdmin(BaseUserAdmin):
+class UserAdmin(BaseUserAdmin, UnfoldModelAdmin):
     inlines = [UserProfileInline]
 
 
@@ -676,7 +697,7 @@ admin.site.register(User, UserAdmin)
 
 
 @admin.register(Customer)
-class CustomerAdmin(admin.ModelAdmin):
+class CustomerAdmin(UnfoldModelAdmin):
     list_display = ['name', 'nickname', 'phone', 'outstanding_balance_display', 'created_at']
     search_fields = ['name', 'nickname', 'phone']
     ordering = ['name']

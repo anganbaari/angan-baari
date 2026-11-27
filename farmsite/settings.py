@@ -1,5 +1,7 @@
 from pathlib import Path
 from dotenv import load_dotenv
+from django.urls import reverse_lazy
+from django.templatetags.static import static
 import os
 
 load_dotenv()
@@ -12,6 +14,10 @@ DEBUG = os.getenv('DEBUG', 'False') == 'True'
 ALLOWED_HOSTS = ['anganbaari.pythonanywhere.com', '127.0.0.1', 'localhost']
 
 INSTALLED_APPS = [
+    # Must come before django.contrib.admin -- unfold overrides admin
+    # templates/the admin site itself (see its AppConfig.ready()), which
+    # only takes effect if it's listed first.
+    'unfold',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -25,6 +31,84 @@ INSTALLED_APPS = [
     'shop',
     'api',
 ]
+
+# django-unfold admin theme config. Deliberately pinned to 0.91.0 in
+# requirements.txt (the newest release still compatible with Python 3.11 --
+# see Angan-Baari-Knowledge/03-Decisions/Decision-Log.md), so this config
+# shape is specific to that version, not necessarily "latest" unfold docs.
+UNFOLD = {
+    "SITE_TITLE": "Angan Baari",
+    "SITE_HEADER": "Angan Baari",
+    # Responsive sidebar tweaks (icon-only rail 768-1279px, narrower phone
+    # drawer, click-outside-to-close) -- see static/css/admin-theme.css
+    # and static/js/admin-theme.js for why these can't be done by
+    # reconfiguring Unfold itself. Lambdas so static() resolves at
+    # request time, not at settings-module import time.
+    "STYLES": [lambda request: static("css/admin-theme.css")],
+    "SCRIPTS": [lambda request: static("js/admin-theme.js")],
+    "SIDEBAR": {
+        "show_search": True,
+        "navigation": [
+            {
+                "title": "Shortcuts",
+                "separator": True,
+                "items": [
+                    {"title": "POS", "icon": "point_of_sale", "link": reverse_lazy("pos")},
+                    {"title": "Reports & Dashboard", "icon": "dashboard", "link": reverse_lazy("dashboard")},
+                ],
+            },
+            {
+                "title": "Shop",
+                "separator": True,
+                "items": [
+                    {"title": "Products", "icon": "inventory_2", "link": reverse_lazy("admin:shop_product_changelist")},
+                    {"title": "Categories", "icon": "category", "link": reverse_lazy("admin:shop_category_changelist")},
+                    {"title": "Offers", "icon": "local_offer", "link": reverse_lazy("admin:shop_offer_changelist")},
+                    {"title": "Coupons", "icon": "redeem", "link": reverse_lazy("admin:shop_coupon_changelist")},
+                ],
+            },
+            {
+                "title": "Orders",
+                "separator": True,
+                "items": [
+                    {"title": "Product orders", "icon": "shopping_cart", "link": reverse_lazy("admin:shop_productorder_changelist")},
+                    {"title": "Contact messages", "icon": "mail", "link": reverse_lazy("admin:shop_contactmessage_changelist")},
+                    {"title": "Newsletter", "icon": "campaign", "link": reverse_lazy("admin:shop_newslettersubscriber_changelist")},
+                ],
+            },
+            {
+                "title": "POS",
+                "separator": True,
+                "items": [
+                    {"title": "POS sales", "icon": "point_of_sale", "link": reverse_lazy("admin:shop_possale_changelist")},
+                    {"title": "Refunds", "icon": "receipt_long", "link": reverse_lazy("admin:shop_refund_changelist")},
+                    {"title": "Customers", "icon": "group", "link": reverse_lazy("admin:shop_customer_changelist")},
+                    {"title": "Credit transactions", "icon": "credit_score", "link": reverse_lazy("admin:shop_credittransaction_changelist")},
+                ],
+            },
+            {
+                "title": "Inventory",
+                "separator": True,
+                "items": [
+                    {"title": "Inventory movements", "icon": "inventory", "link": reverse_lazy("admin:shop_inventorymovement_changelist")},
+                    {"title": "Crop batches", "icon": "agriculture", "link": reverse_lazy("admin:shop_cropbatch_changelist")},
+                    {"title": "Purchase batches", "icon": "local_shipping", "link": reverse_lazy("admin:shop_purchasebatch_changelist")},
+                    {"title": "Farm assets", "icon": "warehouse", "link": reverse_lazy("admin:shop_farmasset_changelist")},
+                    {"title": "Cost entries", "icon": "payments", "link": reverse_lazy("admin:shop_costentry_changelist")},
+                ],
+            },
+            {
+                "title": "Settings",
+                "separator": True,
+                "items": [
+                    {"title": "Business settings", "icon": "settings", "link": reverse_lazy("admin:shop_businesssettings_changelist")},
+                    {"title": "Revenue targets", "icon": "trending_up", "link": reverse_lazy("admin:shop_revenuetarget_changelist")},
+                    {"title": "Users", "icon": "manage_accounts", "link": reverse_lazy("admin:auth_user_changelist")},
+                ],
+            },
+        ],
+    },
+}
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',

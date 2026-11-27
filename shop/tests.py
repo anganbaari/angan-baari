@@ -932,6 +932,60 @@ class ProductHideFromWebsiteAdminActionTests(TestCase):
         self.assertIn('type="checkbox"', content)
 
 
+class ProductAdminListColumnsTests(TestCase):
+    """/admin/shop/product/'s list columns: short pricing-mode label,
+    read-only price_unit, and the Weight step/Is taxable/Season columns
+    dropped from the list (they still exist on the edit page -- this is a
+    list_display change only, not a model change)."""
+
+    def setUp(self):
+        self.admin_user = User.objects.create_superuser('siteadmin3', 'admin3@example.com', 'pw')
+        self.client = Client()
+        self.client.login(username='siteadmin3', password='pw')
+        self.category = Category.objects.create(name='List Columns Test', order=1)
+        self.product = Product.objects.create(
+            name='Jarred Pickle', slug='jarred-pickle-columns-test', category=self.category, description='test',
+            price=Decimal('150.00'), pricing_mode='fixed_quantity', price_unit='per jar', origin='farm',
+        )
+
+    def get_changelist(self):
+        return self.client.get(reverse('admin:shop_product_changelist')).content.decode()
+
+    def test_pricing_mode_shows_short_label_not_full_description(self):
+        # Scoped to the pricing_mode_short cell itself -- the long choices
+        # text legitimately still appears elsewhere on this same page (the
+        # pricing_mode filter sidebar lists each choice's full label).
+        content = self.get_changelist()
+        start = content.find('field-pricing_mode_short')
+        cell = content[start:content.find('</td>', start)]
+        self.assertIn('Per piece', cell)
+        self.assertNotIn('sold per piece/dozen/jar, no weight', cell)
+
+    def test_edit_page_still_shows_full_pricing_mode_description(self):
+        url = reverse('admin:shop_product_change', args=[self.product.id])
+        content = self.client.get(url).content.decode()
+        self.assertIn('sold per piece/dozen/jar, no weight', content)
+
+    def test_price_unit_column_present_but_not_list_editable(self):
+        content = self.get_changelist()
+        self.assertIn('per jar', content)
+        self.assertNotIn('-price_unit"', content)
+
+    def test_dropped_columns_absent_from_list(self):
+        content = self.get_changelist()
+        self.assertNotIn('column-weight_step', content)
+        self.assertNotIn('column-is_taxable', content)
+        self.assertNotIn('column-season', content)
+
+    def test_kept_columns_present_in_list(self):
+        content = self.get_changelist()
+        for column in ('column-name', 'column-category', 'column-price', 'column-price_unit',
+                        'column-pricing_mode_short', 'column-current_stock_display',
+                        'column-is_available', 'column-hide_from_website',
+                        'column-stock_alert_display', 'column-origin'):
+            self.assertIn(column, content)
+
+
 class PurchaseBatchTests(TestCase):
     def setUp(self):
         self.admin_user = User.objects.create_superuser('siteadmin', 'admin@example.com', 'pw')

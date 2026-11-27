@@ -1,0 +1,145 @@
+/* Angan Baari admin: responsive sidebar overrides on top of django-unfold
+   0.91.0's own compiled Tailwind CSS. Loaded via UNFOLD["STYLES"]
+   (farmsite/settings.py), so this file never touches the installed
+   unfold package itself -- only overrides its output in the browser.
+
+   Unfold's own "always-on, full sidebar" breakpoint is Tailwind's xl
+   (1280px), not 1024px -- confirmed by reading
+   venv/Lib/site-packages/unfold/templates/admin/nav_sidebar.html and
+   unfold/layouts/skeleton.html. Below that, the sidebar is a hidden
+   drawer (Alpine state sidebarMobileOpen/sidebarDesktopOpen) unless
+   opened. The rules below give the 768px-1279px band an always-visible
+   icon-only rail instead of leaving it as an unopened drawer, and give
+   the under-768px drawer a narrower width.
+
+   Selectors are pinned to 0.91.0's real markup (verified by reading the
+   templates, not guessed), using the few elements that have stable
+   ids/attributes (#nav-sidebar, #nav-sidebar-inner, #nav-sidebar-apps,
+   #nav-filter, the literal sidebarMobileOpen toggle attribute) rather
+   than guessing at Tailwind's own utility class names. A future unfold
+   upgrade that changes this markup could need these reviewed again. */
+
+/* ---------- 768px-1279px: always-visible icon-only rail ---------- */
+@media (min-width: 768px) and (max-width: 1279px) {
+    /* The outer fixed/hidden/xl:block wrapper, two levels above
+       #nav-sidebar -- it has no id of its own, so it's anchored via the
+       stable #nav-sidebar id instead of its Tailwind utility classes. */
+    div:has(> div > #nav-sidebar) {
+        display: block !important;
+        position: fixed !important;
+        width: 64px !important;
+    }
+
+    #nav-sidebar {
+        width: 64px !important;
+        overflow: hidden !important;
+    }
+
+    /* The fixed-position rail isn't a flex sibling of #main at this
+       width (that only happens at xl+), so page content needs an
+       explicit offset instead of relying on flex layout. */
+    #main {
+        margin-left: 64px !important;
+    }
+
+    /* Both "open the drawer" controls (the top-bar hamburger and the
+       in-sidebar close X -- see unfold/helpers/welcomemsg.html and
+       navigation_header.html) toggle sidebarMobileOpen via this exact
+       literal directive string. Neither is needed once the rail is
+       always on, so hiding this one attribute value removes both. */
+    [x-on\:click="sidebarMobileOpen = !sidebarMobileOpen"] {
+        display: none !important;
+    }
+
+    /* --- Header row: keep the small logo/icon square, drop the text --- */
+    #nav-sidebar-inner > div:first-child #site-name {
+        display: none !important;
+    }
+
+    /* --- Search box: no room for a text input in a 64px rail --- */
+    div:has(> div > input#nav-filter) {
+        display: none !important;
+    }
+
+    /* --- Nav groups: icons only, no titles, tight centered column --- */
+    #nav-sidebar-apps {
+        padding: 0 !important;
+    }
+
+    #nav-sidebar-apps h2 {
+        display: none !important;
+    }
+
+    #nav-sidebar-apps hr {
+        margin-left: 12px !important;
+        margin-right: 12px !important;
+    }
+
+    #nav-sidebar-apps ol {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        align-items: center !important;
+    }
+
+    #nav-sidebar-apps ol li {
+        width: 100%;
+        display: flex;
+        justify-content: center;
+    }
+
+    #nav-sidebar-apps ol li a {
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 40px !important;
+        justify-content: center !important;
+    }
+
+    #nav-sidebar-apps ol li a span.material-symbols-outlined {
+        margin-right: 0 !important;
+    }
+
+    /* The item's own label span -- kept in the DOM (and readable by the
+       tooltip JS below) but not shown. */
+    #nav-sidebar-apps ol li a span:not(.material-symbols-outlined) {
+        display: none !important;
+    }
+
+    /* --- User menu at the bottom: keep the avatar, drop name/email --- */
+    #nav-sidebar-inner > div:last-child {
+        padding-left: 8px !important;
+        padding-right: 8px !important;
+    }
+
+    #nav-sidebar-inner > div:last-child > div:not(nav) {
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
+        justify-content: center !important;
+    }
+
+    #nav-sidebar-inner > div:last-child .flex.flex-col.select-none {
+        display: none !important;
+    }
+
+    /* The account/theme/language dropdown is positioned relative to the
+       64px-wide user row (left-3 right-3 would squeeze it to ~40px) --
+       fly it out to the right of the rail instead. */
+    #nav-sidebar-inner > div:last-child nav {
+        left: 70px !important;
+        right: auto !important;
+        bottom: 12px !important;
+        width: 220px !important;
+    }
+}
+
+/* ---------- Under 768px: narrower drawer, page stays partly visible ---------- */
+@media (max-width: 767px) {
+    div:has(> div > #nav-sidebar) {
+        width: min(70vw, 260px) !important;
+    }
+
+    #nav-sidebar {
+        width: min(70vw, 260px) !important;
+    }
+}
