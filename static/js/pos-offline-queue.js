@@ -124,7 +124,12 @@ var POS_QUEUE_STORE = 'queuedSales';
 // line(s) the cashier already typed into the keypad
 // (derivedCashTenderedCents(), replacing cashTenderedInputCents()/
 // renderCashTenderedSection()), so there's no second typing step.
-var POS_SHELL_CACHE = 'pos-shell-v27';
+// v27 -> v28: cart stock limit -- addToCart/confirmWeightLine/
+// confirmQtyLine/addComboToCart/openVariantModal now block a line from
+// exceeding available stock (cartQuantityInStock() and friends), and the
+// weight/qty keypad modal shows "Available: X" and clamps typed values to
+// the stock ceiling (openKeypadModal's maxFor/maxLabelFor).
+var POS_SHELL_CACHE = 'pos-shell-v28';
 var POS_META_STORE = 'meta';
 var POS_OFFLINE_PIN_STORE = 'offlineOperators';
 var POS_CREDIT_CUSTOMER_STORE = 'creditCustomers';

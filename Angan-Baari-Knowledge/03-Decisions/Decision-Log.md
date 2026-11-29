@@ -14,6 +14,26 @@ Before adding something to `CLAUDE.md`, ask: *"Would this still be useful and co
 
 ---
 
+## 2026-11-29 — POS cart blocks quantities above stock, client-side only
+
+A cashier could previously add e.g. 3 kg of a product with only 2 kg in
+stock, and only find out at Complete Sale. `templates/pos.html` now checks
+every add/edit against the same `/api/v1/pos/stock/` data the C/S badge
+already loads (`cartQuantityInStock()`, summed across all of a product's
+existing cart lines in base units), blocking with a toast
+("Only 2 kg in stock") and clamping the weight/qty keypad to the available
+amount instead of only failing after Complete Sale. fixed_weight animals
+get their own check (can't add the same animal twice); combos pre-flight
+every component before adding any line. Deliberately a client-side
+convenience only — `create_pos_sale()`'s own `InventoryMovement.clean()`
+check is untouched and stays the real authority, so a race between two
+terminals is still caught server-side exactly as before. If `stockData` has
+no entry for a product (never loaded offline-cold-start, or genuinely
+missing), nothing is blocked — same "let the server decide" rule as
+everywhere else this distinction already mattered (see the POS-PWA
+offline-sale-queue entries above). `POS_SHELL_CACHE` bumped to `v28`. See
+[[POS]] / CLAUDE.md's "Cart stock limit (client-side)" section.
+
 ## 2026-11-03 — X-Frame-Options SAMEORIGIN exemption extended to the refund slip view
 
 `pos_refund_slip_view` now carries `@xframe_options_sameorigin`, the same

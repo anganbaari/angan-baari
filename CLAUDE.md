@@ -721,6 +721,22 @@ now only ever fires for a percentage coupon's fractional discount, since
 every line going into it is already whole-rupee. The printed receipt never
 shows a "Round off" row at all (see "Receipts" below).
 
+## Cart stock limit (client-side)
+
+The POS cart itself now blocks a line from being added or edited past what's
+actually available — `cartQuantityInStock()`/`blockIfOverStock()`/
+`isVariantAlreadyInCart()` (`templates/pos.html`), checked at every commit
+point (`confirmWeightLine`/`confirmQtyLine`/`addToCart`/`openVariantModal`/
+`addComboToCart`'s pre-flight), using the same `/api/v1/pos/stock/` data the
+C/S badge and stock screen already load — no extra request. The weight/qty
+keypad also shows "Available: X" and clamps typing/nudging to that ceiling.
+**This is a client-side convenience only — the server (`create_pos_sale()`
+via `InventoryMovement.clean()`) stays the final authority**, unchanged by
+this feature. If `stockData` has no entry for a product at all (never
+loaded yet, or genuinely not in the response), nothing is blocked — the
+server decides, same as before this feature existed. `POS_SHELL_CACHE`
+bumped to `v28` for this (pos.html changed).
+
 ## Offers, cart quote and selling units
 
 Website/API pricing (`quote_cart_line()`, `shop/views.py`) — full detail in

@@ -2297,6 +2297,13 @@ def pos_view(request):
                         'label': u.get_name_display(),
                         'price': str(u.price),
                         'is_default': u.is_default,
+                        # Stock is always tracked in the product's own base
+                        # counting unit (see create_inventory_movements_from_
+                        # snapshot()) -- the cart-side stock-limit check needs
+                        # this to convert e.g. "1 Crate" into "30 pieces"
+                        # before comparing against /api/v1/pos/stock/'s
+                        # current_stock, which is itself always in base units.
+                        'quantity_in_base_units': str(u.quantity_in_base_units),
                     }
                     for u in units
                 ]

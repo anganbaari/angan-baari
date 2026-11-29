@@ -17,8 +17,8 @@ from rest_framework.test import APIClient
 from .admin import UserProfileInlineForm
 from .models import (
     BundleItem, BusinessSettings, Category, CostEntry, Coupon, CreditTransaction, Customer, FarmAsset,
-    InventoryMovement, ContactMessage, NewsletterSubscriber, Offer, POSSale, Product, ProductVariant,
-    PurchaseBatch, UserProfile,
+    InventoryMovement, ContactMessage, NewsletterSubscriber, Offer, POSSale, Product, ProductSellingUnit,
+    ProductVariant, PurchaseBatch, UserProfile,
 )
 from .views import create_pos_sale, POSSaleValidationError
 from .stock import get_stock_table_rows
@@ -1545,6 +1545,107 @@ class PosCouponPickerDataTests(TestCase):
         # Only the public-safe fields -- never the picker's own discount_text/
         # min_order_amount shape, confirming the two serializers are separate.
         self.assertNotIn('discount_text', results[0])
+
+
+class PosProductsStockLimitDataTests(TestCase):
+    """pos_view()'s embedded PRODUCTS blob (posProductsData) now carries
+    quantity_in_base_units on each selling unit -- added specifically so
+    the cart stock-limit feature (templates/pos.html) can convert a
+    cart line rung up in a named unit (e.g. 1 Crate) into the base
+    counting unit /api/v1/pos/stock/'s current_stock is always in (see
+    create_inventory_movements_from_snapshot()'s own comment on this)."""
+
+    def setUp(self):
+        self.staff = User.objects.create_user('stocklimit_cashier', password='pw', is_staff=True)
+        UserProfile.objects.create(user=self.staff, role='cashier')
+        self.client.login(username='stocklimit_cashier', password='pw')
+        self.category = Category.objects.create(name='Stock Limit Data Test', order=1)
+        self.eggs = Product.objects.create(
+            name='Stock Limit Eggs', slug='stock-limit-eggs', category=self.category,
+            description='test', price=Decimal('20.00'), pricing_mode='fixed_quantity',
+        )
+        self.crate = ProductSellingUnit.objects.create(
+            product=self.eggs, name='crate', price=Decimal('550.00'),
+            quantity_in_base_units=Decimal('30'), is_default=False,
+        )
+
+    def _products_data(self):
+        response = self.client.get('/pos/')
+        match = re.search(
+            r'<script id="posProductsData" type="application/json">(.*?)</script>',
+            response.content.decode(), re.S,
+        )
+        self.assertIsNotNone(match)
+        return json.loads(match.group(1))
+
+    def test_selling_unit_carries_quantity_in_base_units(self):
+        products = self._products_data()
+        entry = next(p for p in products if p['id'] == self.eggs.id)
+        unit = next(u for u in entry['units'] if u['id'] == self.crate.id)
+        self.assertEqual(unit['quantity_in_base_units'], '30.00')
+
+
+class PosCartStockLimitMarkupTests(TestCase):
+    """Cart stock limit: a line can never be added or edited past what
+    cartQuantityInStock() (all of this product's OTHER cart lines, in
+    base units) plus the new line would leave available, per
+    /api/v1/pos/stock/'s current_stock. Markup-level checks only -- the
+    actual arithmetic runs client-side; shop/stock.py's own
+    get_stock_table_rows() tests already cover the server-side numbers
+    this reads."""
+
+    def setUp(self):
+        user = User.objects.create_user('stocklimit_markup_cashier', password='pw', is_staff=True)
+        UserProfile.objects.create(user=user, role='cashier')
+        self.client.login(username='stocklimit_markup_cashier', password='pw')
+
+    def get_pos(self):
+        response = self.client.get('/pos/')
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_shared_stock_check_helpers_present(self):
+        content = self.get_pos()
+        self.assertIn('function cartQuantityInStock(productId, excludeIndex)', content)
+        self.assertIn('function remainingStockBaseUnits(productId, excludeIndex)', content)
+        self.assertIn('function blockIfOverStock(product, addingBaseQty, excludeIndex)', content)
+        self.assertIn('function isVariantAlreadyInCart(productId, variantId, excludeIndex)', content)
+        self.assertIn('Only ${formatStockQty(Math.max(0, remaining))} ${stockUnitLabel(product)} in stock', content)
+
+    def test_commit_points_call_the_stock_check(self):
+        # The four non-fixed_weight/fixed_weight commit points named in
+        # the feature's own design -- each must actually call one of the
+        # shared checks, not just have the helpers exist unused somewhere.
+        content = self.get_pos()
+        self.assertIn('if (blockIfOverStock(product, finalWeight, editIndex)) return;', content)
+        self.assertIn('if (blockIfOverStock(product, qty * factor, editIndex)) return;', content)
+        self.assertIn('isVariantAlreadyInCart(product.id, variant.id, editIndex)', content)
+        self.assertIn('isVariantAlreadyInCart(product.id, product.variants[0].id, null)', content)
+
+    def test_weight_and_qty_modal_show_available_and_clamp(self):
+        content = self.get_pos()
+        self.assertIn('class="keypad-available"', content)
+        self.assertIn('maxFor:', content)
+        self.assertIn('maxLabelFor:', content)
+        # The clamp itself -- typing/nudging/switching past the max must
+        # reformat through it rather than accept the raw value.
+        self.assertIn('function clampToMax(value, uid)', content)
+
+    def test_combo_preflight_checks_every_component_before_adding_anything(self):
+        content = self.get_pos()
+        self.assertIn('combo not added', content)
+        self.assertIn("isVariantAlreadyInCart(product.id, v.id, null)", content)
+        # The pre-flight loop must run before comboInstanceId/newLines are
+        # ever created -- i.e. before anything could be partially added.
+        preflight_idx = content.index('Pre-flight: check every component')
+        instance_id_idx = content.index('const comboInstanceId = generateUuid();')
+        self.assertLess(preflight_idx, instance_id_idx)
+
+    def test_untracked_or_never_loaded_product_is_not_blocked(self):
+        content = self.get_pos()
+        self.assertIn('if (!stockLoadedOnce) return null;', content)
+        self.assertIn('if (!row) return null;', content)
+        self.assertIn('if (remaining == null) return false; // no signal', content)
 
 
 class PosBusinessDataTests(TestCase):

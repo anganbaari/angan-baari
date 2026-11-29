@@ -557,6 +557,7 @@
         }
         .item-modal-card h3 { margin: 0 0 16px; font-family: 'Cormorant Garamond', serif; color: var(--forest); font-size: 1.25rem; text-align: center; }
         .item-modal-price { text-align: center; font-size: 1rem; font-weight: 700; color: var(--moss); margin-bottom: 16px; }
+        .keypad-available { text-align: center; font-size: 0.8rem; color: var(--text-muted); margin-top: -4px; margin-bottom: 8px; }
         .variant-option {
             display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 12px 14px;
             border: 1.5px solid var(--mist); border-radius: 10px; margin-bottom: 8px; background: var(--white);
@@ -1969,6 +1970,99 @@
             });
         }
 
+        // ══════════════════════════════════════════════════════════════
+        // Cart stock limit -- stops a line from being added/edited past
+        // what's actually available, using the SAME stockData this screen
+        // already loads (no extra request). The server (create_pos_sale(),
+        // via InventoryMovement.clean()) stays the final authority -- this
+        // is a client-side convenience so the cashier doesn't type a
+        // weight/qty only to have it rejected at Complete Sale. Untouched:
+        // combos' own availability gate, offline queue, server rules.
+        //
+        // "No entry for this product in stockData" (never loaded at all,
+        // OR a product stockData genuinely has nothing for) never blocks
+        // -- same spirit as the existing C/S badge's stockLoadedOnce check
+        // and the explicit instruction to let the server decide when there
+        // is no real signal to check against.
+        // ══════════════════════════════════════════════════════════════
+
+        // A cart line's own quantity, expressed in the product's base
+        // counting unit (kg for variable_weight, pieces for fixed_quantity)
+        // -- the same unit /api/v1/pos/stock/'s current_stock is always in,
+        // regardless of which named selling unit (if any) the line itself
+        // was rung up in. fixed_weight isn't handled here -- each animal is
+        // its own independent stock of exactly 1, checked separately below.
+        function lineBaseQuantity(line, product) {
+            if (line.pricing_mode === 'variable_weight') return line.weight || 0;
+            if (line.pricing_mode === 'fixed_quantity') {
+                if (line.unit_id != null && product && product.units) {
+                    const unit = product.units.find(u => u.id === line.unit_id);
+                    if (unit) return (line.qty || 0) * (parseFloat(unit.quantity_in_base_units) || 1);
+                }
+                return line.qty || 0;
+            }
+            return 0;
+        }
+
+        // Sum of every OTHER cart line of this product, in base units --
+        // "other" so editing a line can check against the maximum that
+        // line's own value could grow to, not double-count itself.
+        function cartQuantityInStock(productId, excludeIndex) {
+            const product = PRODUCTS.find(p => p.id === productId);
+            let total = 0;
+            cart.forEach((line, i) => {
+                if (i === excludeIndex || line.product_id !== productId) return;
+                total += lineBaseQuantity(line, product);
+            });
+            return total;
+        }
+
+        // Returns null when this product has no stock signal to check
+        // against (never loaded, or genuinely not in the response) -- the
+        // caller must treat that as "don't block". Otherwise the base-unit
+        // quantity still free for this product, which can be zero or
+        // negative (over-committed already, e.g. by another already-queued
+        // line) -- callers clamp that to >= 0 themselves where they display it.
+        function remainingStockBaseUnits(productId, excludeIndex) {
+            if (!stockLoadedOnce) return null;
+            const row = stockByProductId[productId];
+            if (!row) return null;
+            return parseFloat(row.current_stock) - cartQuantityInStock(productId, excludeIndex);
+        }
+
+        function stockUnitLabel(product) {
+            return product.pricing_mode === 'variable_weight' ? (product.weight_unit_label || 'kg') : 'pcs';
+        }
+
+        function showStockLimitToast(product, remaining) {
+            showToast(`Only ${formatStockQty(Math.max(0, remaining))} ${stockUnitLabel(product)} in stock`);
+        }
+
+        // The one check shared by every non-fixed_weight commit point
+        // (addToCart / confirmWeightLine / confirmQtyLine / addComboToCart).
+        // addingBaseQty is the NEW total this line would carry, already in
+        // base units. Returns true (blocked, toast already shown) or false
+        // (OK to proceed).
+        function blockIfOverStock(product, addingBaseQty, excludeIndex) {
+            const remaining = remainingStockBaseUnits(product.id, excludeIndex);
+            if (remaining == null) return false; // no signal -- let the server decide
+            if (addingBaseQty > remaining + 0.0001) {
+                showStockLimitToast(product, remaining);
+                return true;
+            }
+            return false;
+        }
+
+        // fixed_weight: each animal (variant) is its own stock of exactly
+        // 1, so there's nothing to sum -- just "is this exact animal
+        // already sitting in another cart line". excludeIndex lets
+        // editCartLine's re-pick check against every line BUT the one
+        // being edited.
+        function isVariantAlreadyInCart(productId, variantId, excludeIndex) {
+            return cart.some((line, i) =>
+                i !== excludeIndex && line.product_id === productId && line.variant_id === variantId);
+        }
+
         // A single-line indicator, not a list -- the itemized low-stock
         // list only ever appears on the full stockView table (see
         // renderStockTable()). This box just answers "is anything low right
@@ -2289,6 +2383,11 @@
         }
 
         function confirmWeightLine(product, editIndex, finalWeight, detail) {
+            // Safety net -- the weight modal itself already clamps typing
+            // past the max (see openKeypadModal's maxFor), so this should
+            // rarely actually trigger, but it's the real commit point and
+            // stock data could have changed since the modal opened.
+            if (blockIfOverStock(product, finalWeight, editIndex)) return;
             if (editIndex != null) {
                 const line = cart[editIndex];
                 line.weight = finalWeight;
@@ -2322,6 +2421,11 @@
         //   formatTyped(value, unitId) -> display string ('' for zero/invalid)
         //   onConfirm(value, unitObj|null) -- value is in the currently-selected unit's domain
         //   maxDigits (default 5)
+        //   maxFor(unitId) -> stock ceiling in unitId's domain, or Infinity
+        //     when there's no stock signal to limit by (optional -- a call
+        //     site that never passes this gets the old, unlimited behaviour)
+        //   maxLabelFor(unitId, maxValue) -> "Available: ..." string, only
+        //     ever called when maxFor(unitId) is finite
         function openKeypadModal(product, editIndex, cfg) {
             const body = document.getElementById('itemModalBody');
             body.classList.remove('offers-mode');
@@ -2334,24 +2438,34 @@
 
             function currentUnit() { return hasUnits ? units.find(u => u.id === unitId) : null; }
             function currentValue() { return parseFloat(typed) || 0; }
+            function maxForUnit(uid) { return cfg.maxFor ? cfg.maxFor(uid) : Infinity; }
+            function clampToMax(value, uid) { return Math.min(value, maxForUnit(uid)); }
 
             function applyKey(k) {
                 if (k === 'back') typed = typed.slice(0, -1);
                 else if (k === 'clear') typed = '';
-                else if (typed.length < (cfg.maxDigits || 5)) typed = (typed === '0' ? '' : typed) + k;
+                else if (typed.length < (cfg.maxDigits || 5)) {
+                    const candidate = (typed === '0' ? '' : typed) + k;
+                    const numeric = parseFloat(candidate) || 0;
+                    const max = maxForUnit(unitId);
+                    // Only reformat through the clamp when the typed digits
+                    // actually overshoot -- otherwise keep what was typed
+                    // verbatim (e.g. a trailing "." a reformat would eat).
+                    typed = numeric > max ? cfg.formatTyped(max, unitId) : candidate;
+                }
                 render();
             }
 
             function nudge(delta) {
                 const step = cfg.stepFor(unitId);
-                const next = Math.max(0, currentValue() + step * delta);
+                const next = clampToMax(Math.max(0, currentValue() + step * delta), unitId);
                 typed = cfg.formatTyped(next, unitId);
                 render();
             }
 
             function switchUnit(newUnitId) {
                 if (newUnitId === unitId) return;
-                const converted = cfg.convertValue(currentValue(), unitId, newUnitId);
+                const converted = clampToMax(cfg.convertValue(currentValue(), unitId, newUnitId), newUnitId);
                 unitId = newUnitId;
                 typed = cfg.formatTyped(converted, unitId);
                 render();
@@ -2389,6 +2503,7 @@
                                 <span>${uu.label}</span>${uu.sublabel ? `<span>${uu.sublabel}</span>` : ''}
                             </button>`).join('')}</div>` : ''}
                     </div>
+                    ${Number.isFinite(maxForUnit(unitId)) ? `<div class="keypad-available">Available: ${cfg.maxLabelFor(unitId, maxForUnit(unitId))}</div>` : ''}
                     <div class="item-modal-price">Rs. ${formatMoney(total)}</div>
                     <div class="item-modal-actions">
                         <button type="button" class="btn-cancel" id="kCancel">Cancel</button>
@@ -2441,6 +2556,9 @@
             const gramStep = 50; // gram-mode nudge -- fixed, not weight_step-derived, so it's never a silly 0.25g
             const initialWeightKg = editIndex != null ? cart[editIndex].weight : step;
             const initialUnitId = product.weight_entry_mode === 'exact' ? 'gram' : 'kg';
+            // null means "no stock signal, don't limit" -- checked
+            // explicitly in maxFor below, never arithmetic'd directly.
+            const remainingKg = remainingStockBaseUnits(product.id, editIndex);
 
             openKeypadModal(product, editIndex, {
                 units: [
@@ -2463,6 +2581,13 @@
                     if (unitId === 'gram') return String(Math.round(value));
                     return String(parseFloat(value.toFixed(3)));
                 },
+                maxFor: (unitId) => {
+                    if (remainingKg == null) return Infinity;
+                    const max = Math.max(0, remainingKg);
+                    return unitId === 'gram' ? max * 1000 : max;
+                },
+                maxLabelFor: (unitId, maxValue) =>
+                    `${formatStockQty(maxValue)} ${unitId === 'gram' ? 'Gram' : (product.weight_unit_label || 'kg')}`,
                 onConfirm: (value, unitObj) => {
                     const kg = unitObj.id === 'gram' ? value / 1000 : value;
                     const finalWeight = parseFloat(kg.toFixed(3));
@@ -2483,6 +2608,9 @@
         function confirmQtyLine(product, editIndex, qty, unit) {
             const rate = unit ? parseFloat(unit.price) : parseFloat(product.price);
             const detail = unit ? `${qty} ${unit.label}` : `Qty ${qty}`;
+            // Safety net -- see confirmWeightLine's own comment above.
+            const factor = unit ? (parseFloat(unit.quantity_in_base_units) || 1) : 1;
+            if (blockIfOverStock(product, qty * factor, editIndex)) return;
             if (editIndex != null) {
                 const line = cart[editIndex];
                 line.qty = qty;
@@ -2511,6 +2639,10 @@
                 initialUnitId = stillValid ? existingUnitId : defaultUnit.id;
             }
 
+            // Base-unit (pieces) remaining -- null means no stock signal,
+            // checked explicitly in maxFor below.
+            const remainingBase = remainingStockBaseUnits(product.id, editIndex);
+
             openKeypadModal(product, editIndex, {
                 units: rawUnits.map(u => ({ id: u.id, label: u.label, sublabel: `Rs. ${formatMoney(u.price)}` })),
                 initialUnitId,
@@ -2526,6 +2658,15 @@
                     return u ? parseFloat(u.price) : parseFloat(product.price);
                 },
                 formatTyped: (value) => value > 0 ? String(Math.round(value)) : '',
+                maxFor: (unitId) => {
+                    if (remainingBase == null) return Infinity;
+                    const factor = unitId ? (parseFloat((rawUnits.find(u => u.id === unitId) || {}).quantity_in_base_units) || 1) : 1;
+                    return Math.max(0, Math.floor(remainingBase / factor));
+                },
+                maxLabelFor: (unitId, maxValue) => {
+                    const unit = unitId ? rawUnits.find(u => u.id === unitId) : null;
+                    return `${formatStockQty(maxValue)} ${unit ? unit.label : 'pcs'}`;
+                },
                 onConfirm: (value, unitObj) => {
                     const unit = unitObj ? rawUnits.find(u => u.id === unitObj.id) : null;
                     confirmQtyLine(product, editIndex, Math.round(value), unit);
@@ -2546,6 +2687,10 @@
             body.querySelectorAll('.variant-option').forEach(b => {
                 b.addEventListener('click', () => {
                     const variant = product.variants.find(v => v.id == b.dataset.vid);
+                    if (isVariantAlreadyInCart(product.id, variant.id, editIndex)) {
+                        showToast('This animal is already in the cart');
+                        return;
+                    }
                     if (editIndex != null) {
                         const line = cart[editIndex];
                         line.variant_id = variant.id;
@@ -2684,6 +2829,10 @@
             if (product.pricing_mode === 'fixed_weight') {
                 if (!product.variants.length) { showToast('None available right now'); return; }
                 if (product.variants.length === 1) {
+                    if (isVariantAlreadyInCart(product.id, product.variants[0].id, null)) {
+                        showToast('This animal is already in the cart');
+                        return;
+                    }
                     addToCart(product, { variant: product.variants[0] });
                     return;
                 }
@@ -2896,6 +3045,32 @@
                 return;
             }
 
+            // Pre-flight: check every component BEFORE building or adding
+            // any line, and before prompting for a fixed_weight pick --
+            // "add nothing" means nothing, not "add the lines that happened
+            // to pass before hitting the short one".
+            for (const item of combo.items) {
+                const product = PRODUCTS.find(p => p.id === item.product_id);
+                if (!product) { showToast(`${item.product_name} is no longer available`); return; }
+
+                if (item.pricing_mode === 'fixed_weight') {
+                    const stillAvailable = item.available_variants.some(
+                        v => !isVariantAlreadyInCart(product.id, v.id, null));
+                    if (!stillAvailable) {
+                        showToast(`${item.product_name} isn't available right now — combo not added`);
+                        return;
+                    }
+                    continue;
+                }
+
+                const requiredBaseQty = parseFloat(item.quantity) || 0;
+                const remaining = remainingStockBaseUnits(product.id, null);
+                if (remaining != null && requiredBaseQty > remaining + 0.0001) {
+                    showToast(`${item.product_name}: only ${formatStockQty(Math.max(0, remaining))} ${stockUnitLabel(product)} in stock — combo not added`);
+                    return;
+                }
+            }
+
             const comboInstanceId = generateUuid();
             const naturalTotal = parseFloat(combo.natural_total);
             const comboPrice = parseFloat(combo.combo_price);
@@ -2910,10 +3085,15 @@
 
                 let variant = null;
                 if (item.pricing_mode === 'fixed_weight') {
-                    if (item.available_variants.length === 1) {
-                        variant = item.available_variants[0];
+                    // Pre-flight already confirmed at least one of these
+                    // isn't already sitting in the cart -- narrow the
+                    // actual pick (and the auto-pick below) to those.
+                    const pickableVariants = item.available_variants.filter(
+                        v => !isVariantAlreadyInCart(product.id, v.id, null));
+                    if (pickableVariants.length === 1) {
+                        variant = pickableVariants[0];
                     } else {
-                        variant = await pickVariantForCombo(item.product_name, item.available_variants);
+                        variant = await pickVariantForCombo(item.product_name, pickableVariants);
                         if (!variant) { showToast(`${combo.title} cancelled`); closeItemModal(); return; }
                     }
                 }
