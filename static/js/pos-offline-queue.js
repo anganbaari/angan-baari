@@ -129,7 +129,12 @@ var POS_QUEUE_STORE = 'queuedSales';
 // exceeding available stock (cartQuantityInStock() and friends), and the
 // weight/qty keypad modal shows "Available: X" and clamps typed values to
 // the stock ceiling (openKeypadModal's maxFor/maxLabelFor).
-var POS_SHELL_CACHE = 'pos-shell-v28';
+// v28 -> v29: that clamp was replaced with a refusal -- typed digits are
+// no longer silently snapped down to the max (isOverLimit() instead of
+// clampToMax()); going over shows a red in-modal message + toast and
+// disables Confirm, adding nothing, rather than quietly adding the
+// clamped amount. Nudge/unit-switch refuse outright instead of snapping.
+var POS_SHELL_CACHE = 'pos-shell-v29';
 var POS_META_STORE = 'meta';
 var POS_OFFLINE_PIN_STORE = 'offlineOperators';
 var POS_CREDIT_CUSTOMER_STORE = 'creditCustomers';

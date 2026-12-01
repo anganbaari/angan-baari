@@ -558,6 +558,7 @@
         .item-modal-card h3 { margin: 0 0 16px; font-family: 'Cormorant Garamond', serif; color: var(--forest); font-size: 1.25rem; text-align: center; }
         .item-modal-price { text-align: center; font-size: 1rem; font-weight: 700; color: var(--moss); margin-bottom: 16px; }
         .keypad-available { text-align: center; font-size: 0.8rem; color: var(--text-muted); margin-top: -4px; margin-bottom: 8px; }
+        .keypad-limit-error { text-align: center; font-size: 0.85rem; font-weight: 700; color: #c62828; margin-top: -4px; margin-bottom: 8px; }
         .variant-option {
             display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 12px 14px;
             border: 1.5px solid var(--mist); border-radius: 10px; margin-bottom: 8px; background: var(--white);
@@ -2435,37 +2436,55 @@
             const hasUnits = units.length > 0;
             let unitId = cfg.initialUnitId;
             let typed = cfg.formatTyped(cfg.initialValue, unitId);
+            // One-shot flag: a nudge/unit-switch that got refused (see
+            // nudge()/switchUnit() below) flashes the over-limit message
+            // for exactly the next render, even though `typed` itself
+            // never changed (there's nothing numeric to keep showing an
+            // error about once render() has displayed it once).
+            let flashOverLimit = false;
 
             function currentUnit() { return hasUnits ? units.find(u => u.id === unitId) : null; }
             function currentValue() { return parseFloat(typed) || 0; }
             function maxForUnit(uid) { return cfg.maxFor ? cfg.maxFor(uid) : Infinity; }
-            function clampToMax(value, uid) { return Math.min(value, maxForUnit(uid)); }
+            // Deliberately a plain "is value over the ceiling" check, not a
+            // clamp -- typed digits are allowed to sit above max (the
+            // cashier types whatever they type); only an actual
+            // add/nudge/switch ACTION gets refused.
+            function isOverLimit(value, uid) { return value > maxForUnit(uid) + 0.0001; }
+            function limitMessage(uid) { return `Only ${cfg.maxLabelFor(uid, Math.max(0, maxForUnit(uid)))} in stock`; }
 
             function applyKey(k) {
                 if (k === 'back') typed = typed.slice(0, -1);
                 else if (k === 'clear') typed = '';
-                else if (typed.length < (cfg.maxDigits || 5)) {
-                    const candidate = (typed === '0' ? '' : typed) + k;
-                    const numeric = parseFloat(candidate) || 0;
-                    const max = maxForUnit(unitId);
-                    // Only reformat through the clamp when the typed digits
-                    // actually overshoot -- otherwise keep what was typed
-                    // verbatim (e.g. a trailing "." a reformat would eat).
-                    typed = numeric > max ? cfg.formatTyped(max, unitId) : candidate;
-                }
+                else if (typed.length < (cfg.maxDigits || 5)) typed = (typed === '0' ? '' : typed) + k;
                 render();
             }
 
             function nudge(delta) {
                 const step = cfg.stepFor(unitId);
-                const next = clampToMax(Math.max(0, currentValue() + step * delta), unitId);
+                const next = Math.max(0, currentValue() + step * delta);
+                // Refuses the nudge outright rather than snapping to the
+                // ceiling -- "does not change the number" per this
+                // feature's own spec, not "clamp it for you".
+                if (delta > 0 && isOverLimit(next, unitId)) {
+                    flashOverLimit = true;
+                    showToast(limitMessage(unitId));
+                    render();
+                    return;
+                }
                 typed = cfg.formatTyped(next, unitId);
                 render();
             }
 
             function switchUnit(newUnitId) {
                 if (newUnitId === unitId) return;
-                const converted = clampToMax(cfg.convertValue(currentValue(), unitId, newUnitId), newUnitId);
+                const converted = cfg.convertValue(currentValue(), unitId, newUnitId);
+                if (isOverLimit(converted, newUnitId)) {
+                    flashOverLimit = true;
+                    showToast(limitMessage(newUnitId));
+                    render();
+                    return;
+                }
                 unitId = newUnitId;
                 typed = cfg.formatTyped(converted, unitId);
                 render();
@@ -2474,6 +2493,14 @@
             function doConfirm() {
                 const value = currentValue();
                 if (value <= 0) return;
+                if (isOverLimit(value, unitId)) {
+                    // "Refuses: does nothing except show the message again" --
+                    // the inline message is already visible (currentValue()
+                    // is itself over limit), so the toast is what re-surfaces
+                    // it if the modal is scrolled/obscured.
+                    showToast(limitMessage(unitId));
+                    return;
+                }
                 cfg.onConfirm(value, currentUnit());
             }
 
@@ -2482,6 +2509,13 @@
                 const total = cfg.rateFor(unitId) * value;
                 const u = currentUnit();
                 const keys = ['7', '8', '9', '4', '5', '6', '1', '2', '3'];
+                // currentValue() itself over limit persists across renders
+                // (the cashier can still see their own typed digits); a
+                // refused nudge/switch only flashes for this one render --
+                // reset immediately so a later, unrelated render doesn't
+                // keep showing a stale message.
+                const overLimit = isOverLimit(value, unitId) || flashOverLimit;
+                flashOverLimit = false;
                 body.innerHTML = `
                     <h3>${product.name}</h3>
                     <div class="keypad-layout${hasUnits ? '' : ' single-col'}">
@@ -2504,10 +2538,11 @@
                             </button>`).join('')}</div>` : ''}
                     </div>
                     ${Number.isFinite(maxForUnit(unitId)) ? `<div class="keypad-available">Available: ${cfg.maxLabelFor(unitId, maxForUnit(unitId))}</div>` : ''}
+                    ${overLimit ? `<div class="keypad-limit-error">${limitMessage(unitId)}</div>` : ''}
                     <div class="item-modal-price">Rs. ${formatMoney(total)}</div>
                     <div class="item-modal-actions">
                         <button type="button" class="btn-cancel" id="kCancel">Cancel</button>
-                        <button type="button" class="btn-confirm" id="kConfirm" ${value > 0 ? '' : 'disabled'}>Enter &#8629;</button>
+                        <button type="button" class="btn-confirm" id="kConfirm" ${(value > 0 && !overLimit) ? '' : 'disabled'}>Enter &#8629;</button>
                     </div>`;
 
                 body.querySelectorAll('.keypad-key').forEach(btn => {
@@ -2523,9 +2558,11 @@
                     units.forEach((uu, i) => unitButtons[i].addEventListener('click', () => switchUnit(uu.id)));
                 }
                 document.getElementById('kCancel').addEventListener('click', closeItemModal);
-                if (value > 0) {
-                    document.getElementById('kConfirm').addEventListener('click', doConfirm);
-                }
+                // Always wired, even while the button itself is disabled --
+                // doConfirm() does its own value<=0/over-limit guard, which
+                // also covers the Enter key (keypadKeyHandler below) when
+                // the button element is never actually clicked at all.
+                document.getElementById('kConfirm').addEventListener('click', doConfirm);
             }
 
             keypadKeyHandler = (e) => {

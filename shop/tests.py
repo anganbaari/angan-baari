@@ -1622,14 +1622,36 @@ class PosCartStockLimitMarkupTests(TestCase):
         self.assertIn('isVariantAlreadyInCart(product.id, variant.id, editIndex)', content)
         self.assertIn('isVariantAlreadyInCart(product.id, product.variants[0].id, null)', content)
 
-    def test_weight_and_qty_modal_show_available_and_clamp(self):
+    def test_weight_and_qty_modal_show_available_and_refuse_over_limit(self):
+        # Typing past the stock ceiling is never silently clamped down --
+        # the cashier sees their own typed digits, a red in-modal message,
+        # and a disabled/refusing Confirm button instead. Only an actual
+        # nudge/unit-switch ACTION is refused outright (no clamp-to-max
+        # snap either -- the number just doesn't change).
         content = self.get_pos()
         self.assertIn('class="keypad-available"', content)
+        self.assertIn('class="keypad-limit-error"', content)
         self.assertIn('maxFor:', content)
         self.assertIn('maxLabelFor:', content)
-        # The clamp itself -- typing/nudging/switching past the max must
-        # reformat through it rather than accept the raw value.
-        self.assertIn('function clampToMax(value, uid)', content)
+        self.assertIn('function isOverLimit(value, uid)', content)
+        self.assertIn('function limitMessage(uid)', content)
+        self.assertNotIn('function clampToMax', content)
+        # Confirm disables (and doConfirm() itself separately refuses) --
+        # never silently succeeds with a clamped-down value.
+        self.assertIn("${(value > 0 && !overLimit) ? '' : 'disabled'}", content)
+        self.assertIn('if (isOverLimit(value, unitId)) {', content)
+        # Typed digits themselves are no longer reformatted through a max --
+        # applyKey() just appends what was typed, nothing else.
+        self.assertIn("else if (typed.length < (cfg.maxDigits || 5)) typed = (typed === '0' ? '' : typed) + k;", content)
+
+    def test_nudge_and_unit_switch_refuse_without_changing_the_number(self):
+        content = self.get_pos()
+        self.assertIn('if (delta > 0 && isOverLimit(next, unitId)) {', content)
+        self.assertIn('if (isOverLimit(converted, newUnitId)) {', content)
+        # Both refusal branches re-show the message via a toast too, for
+        # when the modal's own inline message could be out of view.
+        occurrences = content.count('showToast(limitMessage(')
+        self.assertGreaterEqual(occurrences, 3)  # nudge, switchUnit, doConfirm
 
     def test_combo_preflight_checks_every_component_before_adding_anything(self):
         content = self.get_pos()

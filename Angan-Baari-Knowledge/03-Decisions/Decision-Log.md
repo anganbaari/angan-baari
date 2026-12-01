@@ -14,25 +14,40 @@ Before adding something to `CLAUDE.md`, ask: *"Would this still be useful and co
 
 ---
 
+## 2026-12-01 — Over-stock entry is refused with a message, not clamped down
+
+The stock-limit feature below originally clamped a typed/nudged weight or
+quantity down to the available amount, then added the clamped value — so
+typing "3" against 2kg in stock silently added 2kg with no indication
+anything was reduced. Reversed: typing is never altered (the cashier sees
+exactly what they typed), but going over the ceiling shows a red in-modal
+message ("Only 2 kg in stock") plus a toast, and disables Confirm — nothing
+is added, and editing an existing line leaves it unchanged
+(`isOverLimit()`/`limitMessage()` replace the old `clampToMax()`,
+`templates/pos.html`). Nudging and unit-switching refuse outright the same
+way (no snap-to-max either) rather than being allowed to silently round up
+to the ceiling. `POS_SHELL_CACHE` bumped to `v29`.
+
 ## 2026-11-29 — POS cart blocks quantities above stock, client-side only
 
 A cashier could previously add e.g. 3 kg of a product with only 2 kg in
 stock, and only find out at Complete Sale. `templates/pos.html` now checks
 every add/edit against the same `/api/v1/pos/stock/` data the C/S badge
 already loads (`cartQuantityInStock()`, summed across all of a product's
-existing cart lines in base units), blocking with a toast
-("Only 2 kg in stock") and clamping the weight/qty keypad to the available
-amount instead of only failing after Complete Sale. fixed_weight animals
-get their own check (can't add the same animal twice); combos pre-flight
-every component before adding any line. Deliberately a client-side
-convenience only — `create_pos_sale()`'s own `InventoryMovement.clean()`
-check is untouched and stays the real authority, so a race between two
-terminals is still caught server-side exactly as before. If `stockData` has
-no entry for a product (never loaded offline-cold-start, or genuinely
-missing), nothing is blocked — same "let the server decide" rule as
-everywhere else this distinction already mattered (see the POS-PWA
-offline-sale-queue entries above). `POS_SHELL_CACHE` bumped to `v28`. See
-[[POS]] / CLAUDE.md's "Cart stock limit (client-side)" section.
+existing cart lines in base units), blocking and showing the available
+amount in the weight/qty keypad instead of only failing after Complete
+Sale (see the 2026-12-01 entry above for how "blocking" itself works —
+this originally clamped the value down, since reversed to a refusal).
+fixed_weight animals get their own check (can't add the same animal
+twice); combos pre-flight every component before adding any line.
+Deliberately a client-side convenience only — `create_pos_sale()`'s own
+`InventoryMovement.clean()` check is untouched and stays the real
+authority, so a race between two terminals is still caught server-side
+exactly as before. If `stockData` has no entry for a product (never loaded
+offline-cold-start, or genuinely missing), nothing is blocked — same "let
+the server decide" rule as everywhere else this distinction already
+mattered (see the POS-PWA offline-sale-queue entries above). See [[POS]] /
+CLAUDE.md's "Cart stock limit (client-side)" section.
 
 ## 2026-11-03 — X-Frame-Options SAMEORIGIN exemption extended to the refund slip view
 

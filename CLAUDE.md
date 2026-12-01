@@ -729,13 +729,18 @@ actually available — `cartQuantityInStock()`/`blockIfOverStock()`/
 point (`confirmWeightLine`/`confirmQtyLine`/`addToCart`/`openVariantModal`/
 `addComboToCart`'s pre-flight), using the same `/api/v1/pos/stock/` data the
 C/S badge and stock screen already load — no extra request. The weight/qty
-keypad also shows "Available: X" and clamps typing/nudging to that ceiling.
-**This is a client-side convenience only — the server (`create_pos_sale()`
-via `InventoryMovement.clean()`) stays the final authority**, unchanged by
+keypad also shows "Available: X". **Entering more than the available
+amount is refused, not silently clamped down** — a typed/nudged/
+unit-switched value above stock shows a red in-modal message ("Only 2 kg
+in stock") plus a toast, and disables Confirm; nothing is added, and
+editing an existing line leaves it unchanged (`isOverLimit()`/
+`limitMessage()`, `openKeypadModal`, `templates/pos.html`). **This is a
+client-side convenience only — the server (`create_pos_sale()` via
+`InventoryMovement.clean()`) stays the final authority**, unchanged by
 this feature. If `stockData` has no entry for a product at all (never
 loaded yet, or genuinely not in the response), nothing is blocked — the
 server decides, same as before this feature existed. `POS_SHELL_CACHE`
-bumped to `v28` for this (pos.html changed).
+bumped to `v29` for this (pos.html changed).
 
 ## Offers, cart quote and selling units
 
