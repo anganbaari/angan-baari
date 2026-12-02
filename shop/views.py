@@ -110,7 +110,7 @@ We will get back to you within 12-36 hours.
 Subject : {subject}
 Message : {message}
 
-📱 WhatsApp: https://wa.me/9779821025084
+📱 WhatsApp: https://wa.me/9779821497981
 
 Angan Baari Team 🌱
                 ''',
@@ -268,7 +268,7 @@ You will now receive updates about:
 🎉 Special offers and discounts
 
 📱 Order via WhatsApp:
-https://wa.me/9779821025084
+https://wa.me/9779821497981
 
 Angan Baari Team 🌱
                     ''',

@@ -84,7 +84,7 @@ def send_newsletter_campaign(subject, body, subscribers):
 
 ━━━━━━━━━━━━━━━━━━━━━━
 📱 Order via WhatsApp:
-https://wa.me/9779821025084
+https://wa.me/9779821497981
 
 With love,
 Angan Baari Team 🌱
@@ -162,7 +162,7 @@ Message   : {order.message or 'None'}
 {cancel_link}
 
 📱 Questions? WhatsApp us:
-https://wa.me/9779821025084
+https://wa.me/9779821497981
 
 With love,
 Angan Baari Team 🌱
@@ -221,7 +221,7 @@ Status    : ✅ Confirmed — On the way!
 Expected delivery: 2-3.5 hours after confirmation.
 
 📱 Track your order via WhatsApp:
-https://wa.me/9779821025084
+https://wa.me/9779821497981
 
 With love,
 Angan Baari Team 🌱
@@ -314,7 +314,7 @@ Want to place a new order?
 https://anganbaari.pythonanywhere.com
 
 📱 Questions? WhatsApp us:
-https://wa.me/9779821025084
+https://wa.me/9779821497981
 
 With love,
 Angan Baari Team 🌱

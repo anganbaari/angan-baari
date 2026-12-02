@@ -1581,7 +1581,7 @@ You can now track your orders and shop easily.
 https://anganbaari.pythonanywhere.com/shop/
 
 📱 Questions? WhatsApp us:
-https://wa.me/9779821025084
+https://wa.me/9779821497981
 
 With love,
 Angan Baari Team 🌱
