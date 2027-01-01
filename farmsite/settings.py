@@ -24,7 +24,23 @@ def _env_bool(name, default):
 # hardening defaults from breaking the test client's plain-HTTP requests.
 _RUNNING_TESTS = 'test' in sys.argv
 
-ALLOWED_HOSTS = ['anganbaari.pythonanywhere.com', '127.0.0.1', 'localhost']
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv(
+        'ALLOWED_HOSTS',
+        'anganbaari.pythonanywhere.com,anganbaari.com,www.anganbaari.com,127.0.0.1,localhost',
+    ).split(',')
+    if host.strip()
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        'CSRF_TRUSTED_ORIGINS',
+        'https://anganbaari.com,https://www.anganbaari.com,https://anganbaari.pythonanywhere.com',
+    ).split(',')
+    if origin.strip()
+]
 
 INSTALLED_APPS = [
     # Must come before django.contrib.admin -- unfold overrides admin
