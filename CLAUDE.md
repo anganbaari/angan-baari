@@ -13,8 +13,11 @@ harvesting infrastructure, and vermicomposting.
 
 There are **two separate systems** — do not conflate them:
 
-1. **This Django project** — the e-commerce site + admin + POS, hosted on
-   PythonAnywhere at `anganbaari.pythonanywhere.com`.
+1. **This Django project** — the e-commerce site + admin + POS. Production
+   is an OVHcloud VPS (Singapore region), Django served by gunicorn behind
+   nginx at `anganbaari.com`. PythonAnywhere (`anganbaari.pythonanywhere.com`)
+   is a fallback only, kept until the VPS move is fully verified — don't
+   deploy new work there and don't let it take real orders.
 2. **ABMS** (आँगन बारी) — a *separate* standalone farm-management PWA, built
    on Firebase/Firestore, deployed at `angan-baari.web.app`. Different
    codebase, not in this repo. Talks to this Django project only through
@@ -26,11 +29,16 @@ There are **two separate systems** — do not conflate them:
 - Django + Django REST Framework, Python
 - SQLite locally **and in production** (Postgres migration deliberately
   deferred until the POS needs concurrent writes — don't "helpfully" migrate)
-- Hosted on PythonAnywhere
+- **Production hosting: OVHcloud VPS (Singapore), Django on gunicorn +
+  nginx + systemd at `anganbaari.com`.** PythonAnywhere is a fallback
+  only — to be retired once the VPS move is verified, not a second
+  production target.
 - Server-rendered Django templates only **in this repo** — no React/Next.js
   here (POS/admin/dashboard stay Django templates; that decision is
   unchanged). The public storefront itself is now a *separate* Next.js
-  project on Vercel, not in this repo — see "Storefront" below.
+  project, **production at `shop.anganbaari.com`** (same VPS); Vercel
+  (`https://angan-baari-shop.vercel.app`) is a fallback only, not in this
+  repo — see "Storefront" below.
 - Images: ImageKit CDN (`shop/imagekit_storage.py`, custom Storage backend)
 - Email: Resend API (`shop/emails.py`), not Django's SMTP backend
 - Admin notifications: Telegram bot
@@ -38,24 +46,29 @@ There are **two separate systems** — do not conflate them:
 
 ## Deployment workflow (do not skip steps)
 
+Production is the OVH VPS. Merge to `main` on GitHub first, then on the VPS:
+
 ```
 local: python manage.py makemigrations
 local: git commit, git push
-PythonAnywhere: git pull
-PythonAnywhere: python manage.py migrate   # NEVER makemigrations on production
-PythonAnywhere: python manage.py collectstatic
-PythonAnywhere: Web tab → Reload
+VPS:   cd /home/ubuntu/angan-baari && git pull
+VPS:   ./venv/bin/pip install -r requirements.txt
+VPS:   ./venv/bin/python manage.py migrate   # NEVER makemigrations on production
+VPS:   ./venv/bin/python manage.py collectstatic --noinput
+VPS:   sudo systemctl restart anganbaari
 ```
 
-**Known gotcha:** PythonAnywhere venv lives at `~/angan-baari/venv/` and must
-be explicitly activated (`source ~/angan-baari/venv/bin/activate`) before
-`pip install` — otherwise pip silently installs into the account's global
-`~/.local/lib/python3.13/site-packages/`, which the live WSGI process
-doesn't use, so new packages silently never reach the running site.
-
 **Any model field change needs `makemigrations` + `migrate`, locally then on
-PythonAnywhere after pulling. Say so explicitly when proposing a model
-change — don't assume it happens automatically.**
+the VPS after pulling. Say so explicitly when proposing a model change —
+don't assume it happens automatically.**
+
+**PythonAnywhere fallback (not the default deploy target):** its old
+workflow — `git pull` / `migrate` / `collectstatic` / Web tab → Reload, with
+the venv at `~/angan-baari/venv/` needing explicit activation
+(`source ~/angan-baari/venv/bin/activate`) before `pip install`, otherwise
+pip silently installs into the account's global
+`~/.local/lib/python3.13/site-packages/` instead — still applies there if
+it's ever needed again, but don't deploy new work there by default.
 
 Latest migration as of this writing: `0052_possale_cash_tendered_possale_change_given`.
 Don't treat this as a goalpost — just confirm the real latest with
@@ -211,17 +224,24 @@ is load-bearing, not optional. Doesn't apply to the storefront's own
 `TokenAuthentication`-authed calls below — those never go through
 Django's session/CSRF machinery at all.
 
-## Storefront (Next.js on Vercel)
+## Storefront (Next.js, production on the VPS)
+
+**Production is now `shop.anganbaari.com`, on the OVH VPS — Vercel is a
+fallback only, kept until the VPS move is verified.** Don't deploy new
+storefront work to Vercel by default, and Vercel shouldn't be taking real
+customer orders.
 
 The public shop is a **separate Next.js project**, not in this repo,
-deployed on Vercel at `https://angan-baari-shop.vercel.app`. Like ABMS
+deployed on the VPS at `https://shop.anganbaari.com` (production) and on
+Vercel at `https://angan-baari-shop.vercel.app` (fallback). Like ABMS
 (see "What this is" above), it's a genuinely separate hosted system that
 only talks to this Django project through `/api/v1/` — the one other
 legitimate REST API boundary in this project.
 
 - CORS: `ApiV1CorsMiddleware` (`api/middleware.py`) +
   `API_V1_CORS_ALLOWED_ORIGINS` (`farmsite/settings.py`, env-driven;
-  defaults to `localhost:3000` plus the Vercel URL above).
+  defaults to `localhost:3000` plus the Vercel URL above). Production sets
+  this in the VPS `.env` to include `https://shop.anganbaari.com`.
 - Auth split by endpoint, not global: `products`/`categories`/
   order-create are public (`AllowAny`, no auth at all); the storefront's
   own authenticated calls (`auth/*`, `profile/*`, `wishlist/*`,
@@ -1097,6 +1117,17 @@ raises to the user or slows the page beyond the backup itself.
 opening `/pos/` or `/admin/` at least once a day.** Restore steps and the
 off-server-copy gap: `Angan-Baari-Knowledge/02-Architecture/Backups.md`.
 
+**VPS cron, now the primary backup path in production.** `/home/ubuntu/backup.sh`
+runs daily at 03:30 via crontab on the VPS (14-day retention); its exact
+method has not been verified from this repo. The on-demand
+`OnDemandBackupMiddleware` above still
+runs too — it was built for PythonAnywhere's lack of any scheduler, and is
+now a second, redundant trigger rather than the only one, not something to
+remove. **Known gap, unchanged by the move: every backup (cron and
+on-demand) still writes to the same VPS disk as the live database** —
+there's no off-server copy, so a lost/corrupted VPS volume loses the
+database and every backup together.
+
 ## Deferred work (known, intentional, not yet built)
 
 - Local Egg / Vermicompost inventory bridge from ABMS (hook into ABMS's
@@ -1141,10 +1172,17 @@ off-server-copy gap: `Angan-Baari-Knowledge/02-Architecture/Backups.md`.
   password-reset/` + `password-reset-confirm/`, `api/views.py`)
 - `shop/emails.py`'s order-received/cancel-link emails still hard-code
   the PythonAnywhere domain (`anganbaari.pythonanywhere.com`), not
-  Vercel — intentional for now, since `/cancel/<token>/` has no Vercel
-  route (see "Storefront" above)
+  `anganbaari.com` (the VPS) or the storefront — **stale since the VPS
+  move**, no longer just a pre-existing Vercel gap; fix before fully
+  retiring PythonAnywhere (see "Storefront" above)
+- `CACHE_BACKEND=locmem` is per-worker, in-process memory — harmless on
+  PythonAnywhere's single-process free-tier WSGI, but on the VPS (gunicorn,
+  normally multiple worker processes) a value cached by one worker is
+  invisible to the others. Not yet re-evaluated for the multi-worker VPS
+  setup.
 - The production db backup depends on a staff member actually opening
-  `/pos/` or `/admin/` at least once a day — see "Backups" above
+  `/pos/` or `/admin/` at least once a day — see "Backups" above, now
+  supplemented (not replaced) by the VPS's own daily cron
 
 ## Frontend conventions
 
