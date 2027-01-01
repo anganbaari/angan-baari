@@ -1,13 +1,15 @@
-import uuid
 from django.shortcuts import render, redirect
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import PasswordChangeForm
 from django.contrib import messages
-from django.core.cache import cache
+from django.db.models import Q
+from django.utils.http import url_has_allowed_host_and_scheme
+from rest_framework.authtoken.models import Token
 from .models import ProductOrder, Wishlist, get_live_coupons
 from .emails import send_resend_email
+from .password_reset import get_user_for_password_reset_token, make_password_reset_token
 
 
 def signup(request):
@@ -15,7 +17,9 @@ def signup(request):
         return redirect('shop')
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
-        email = request.POST.get('email', '').strip()
+        # Lowercase: username=email, and login must not depend on how the
+        # customer happened to capitalise at signup vs login.
+        email = request.POST.get('email', '').strip().lower()
         password = request.POST.get('password', '').strip()
         confirm = request.POST.get('confirm_password', '').strip()
 
@@ -25,7 +29,7 @@ def signup(request):
             messages.error(request, 'Passwords do not match.')
         elif len(password) < 8:
             messages.error(request, 'Password must be at least 8 characters.')
-        elif User.objects.filter(email=email).exists():
+        elif User.objects.filter(Q(email__iexact=email) | Q(username__iexact=email)).exists():
             messages.error(request, 'An account with this email already exists.')
         else:
             first_name = name.split()[0]
@@ -74,7 +78,17 @@ def login_view(request):
     if request.method == 'POST':
         email = request.POST.get('email', '').strip()
         password = request.POST.get('password', '').strip()
-        user = authenticate(request, username=email, password=password)
+        # Case-insensitive email lookup, then authenticate with the
+        # account's actual username (covers pre-normalisation accounts
+        # whose username keeps its signup capitalisation).
+        account = User.objects.filter(
+            Q(email__iexact=email) | Q(username__iexact=email),
+        ).order_by('id').first()
+        user = authenticate(
+            request,
+            username=account.username if account else email,
+            password=password,
+        )
         if user:
             login(request, user)
             # "Remember me" — unchecked means the session ends when the
@@ -82,6 +96,15 @@ def login_view(request):
             if not request.POST.get('remember_me'):
                 request.session.set_expiry(0)
             next_url = request.GET.get('next', '/shop/')
+            # Only same-host (in practice relative) targets: an unchecked
+            # ?next=https://evil.example/ turned the real login page into
+            # a phishing springboard.
+            if not url_has_allowed_host_and_scheme(
+                next_url,
+                allowed_hosts={request.get_host()},
+                require_https=request.is_secure(),
+            ):
+                next_url = '/shop/'
             return redirect(next_url)
         else:
             messages.error(request, 'Invalid email or password.')
@@ -95,7 +118,11 @@ def logout_view(request):
 
 @login_required
 def profile(request):
-    orders = ProductOrder.objects.filter(email=request.user.email).order_by('-ordered_at')
+    # By user FK only, never by email: there is no email verification, so
+    # an account registered with someone else's email (e.g. the address
+    # they used at guest checkout) must not expose their order history.
+    # Same rule the API profile already follows.
+    orders = ProductOrder.objects.filter(user=request.user).order_by('-ordered_at')
     wishlist_items = Wishlist.objects.filter(user=request.user).select_related('product')
     live_coupons = get_live_coupons()
     return render(request, 'auth/profile.html', {
@@ -109,11 +136,13 @@ def profile(request):
 def edit_profile(request):
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
-        email = request.POST.get('email', '').strip()
+        email = request.POST.get('email', '').strip().lower()
 
         if not name or not email:
             messages.error(request, 'Name and email cannot be empty.')
-        elif User.objects.filter(email=email).exclude(id=request.user.id).exists():
+        elif User.objects.filter(
+            Q(email__iexact=email) | Q(username__iexact=email),
+        ).exclude(id=request.user.id).exists():
             messages.error(request, 'Another account already uses that email.')
         else:
             parts = name.split()
@@ -137,6 +166,12 @@ def change_password(request):
             # Keeps the user logged in after the password hash changes,
             # instead of forcing them to log back in immediately.
             update_session_auth_hash(request, user)
+            # Revoke the API token: it isn't derived from the password, so
+            # a leaked token would otherwise survive the password change.
+            # (The API change-password endpoint rotates and returns a new
+            # token; this session page has nowhere to hand one back, so
+            # the next API login simply mints a fresh token.)
+            Token.objects.filter(user=user).delete()
             messages.success(request, 'Password changed successfully.')
         else:
             # Surface the first validation error (wrong old password, passwords
@@ -152,10 +187,12 @@ def change_password(request):
 def forgot_password(request):
     if request.method == 'POST':
         email = request.POST.get('email', '').strip()
-        try:
-            user = User.objects.get(email=email)
-            token = uuid.uuid4().hex
-            cache.set(f'pwd_reset_{token}', user.id, 3600)  # 1 hour expiry
+        user = User.objects.filter(email__iexact=email).order_by('id').first()
+        if user:
+            # Signed, 1-hour expiry, single-use (shop/password_reset.py) --
+            # no per-process cache, so the link works whichever worker
+            # serves the reset-confirm request.
+            token = make_password_reset_token(user)
             reset_link = f'https://anganbaari.pythonanywhere.com/account/reset-password/{token}/'
             send_resend_email(
                 to=email,
@@ -173,8 +210,6 @@ If you did not request this, please ignore this email.
 
 Angan Baari Team 🌱'''
             )
-        except User.DoesNotExist:
-            pass
         # Always show success to prevent email enumeration
         messages.success(request, 'If an account exists with that email, a reset link has been sent.')
         return redirect('forgot_password')
@@ -182,8 +217,8 @@ Angan Baari Team 🌱'''
 
 
 def reset_password(request, token):
-    user_id = cache.get(f'pwd_reset_{token}')
-    if not user_id:
+    user = get_user_for_password_reset_token(token)
+    if user is None:
         messages.error(request, 'This reset link is invalid or has expired.')
         return redirect('forgot_password')
 
@@ -195,10 +230,12 @@ def reset_password(request, token):
         elif len(password) < 8:
             messages.error(request, 'Password must be at least 8 characters.')
         else:
-            user = User.objects.get(id=user_id)
             user.set_password(password)
             user.save()
-            cache.delete(f'pwd_reset_{token}')
+            # Signed token is single-use by construction (password
+            # fingerprint); revoke the API token too, so a leaked token
+            # doesn't survive the reset meant to recover the account.
+            Token.objects.filter(user=user).delete()
             messages.success(request, 'Password reset successfully! Please login.')
             return redirect('login')
     return render(request, 'auth/reset_password.html', {'token': token})

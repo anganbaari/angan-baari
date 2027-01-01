@@ -1,13 +1,11 @@
 import csv
 import io
 import secrets
-import uuid
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -18,9 +16,11 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from shop.emails import send_order_cancelled_email, send_order_received_email, send_resend_email
+from shop.password_reset import make_password_reset_token
 from shop.models import (
     Category, CostEntry, CreditTransaction, Customer, InventoryMovement, Offer, POSSale, Product,
     ProductOrder, UserProfile, Wishlist, get_live_coupons,
@@ -59,6 +59,7 @@ from .serializers import (
     CustomerSerializer,
     InventoryMovementReadSerializer,
     LoginSerializer,
+    MAX_LINE_QTY,
     OrderCreateSerializer,
     OrderDetailSerializer,
     OrderHistorySerializer,
@@ -1273,6 +1274,8 @@ class CartQuoteView(APIView):
 
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'cart_quote'
 
     def post(self, request, *args, **kwargs):
         input_serializer = CartQuoteInputSerializer(data=request.data)
@@ -1388,6 +1391,8 @@ class OrderCreateView(APIView):
 
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'orders'
 
     def post(self, request, *args, **kwargs):
         input_serializer = OrderCreateSerializer(data=request.data)
@@ -1412,6 +1417,14 @@ class OrderCreateView(APIView):
                 qty = max(1, int(line.get('qty') or 1))
             except (TypeError, ValueError):
                 qty = 1
+            # Defence in depth: OrderCreateSerializer already caps qty, but
+            # never let an over-cap quantity reach pricing/stock deduction
+            # even if that validation is ever bypassed or loosened.
+            if qty > MAX_LINE_QTY:
+                return Response(
+                    {'status': 'error', 'message': f'Quantity per item cannot exceed {MAX_LINE_QTY}.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             weight = line.get('weight')
             variant_id = line.get('variant_id')
             selling_unit_id = line.get('selling_unit_id')
@@ -1547,6 +1560,8 @@ class SignupView(APIView):
 
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_signup'
 
     def post(self, request, *args, **kwargs):
         serializer = SignupSerializer(data=request.data)
@@ -1602,6 +1617,8 @@ class LoginView(APIView):
 
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_login'
 
     def post(self, request, *args, **kwargs):
         serializer = LoginSerializer(data=request.data)
@@ -1625,13 +1642,13 @@ class LogoutView(APIView):
 
 
 class PasswordResetRequestView(APIView):
-    """POST /api/v1/auth/password-reset/ — same cache-based token scheme as
-    shop/auth_views.forgot_password() (a uuid4 hex key in Django's cache,
-    1-hour TTL under the same 'pwd_reset_<token>' key), so a token minted
-    here can be completed via either this API or the traditional
-    /account/reset-password/<token>/ page, and vice versa. Always responds
-    the same way regardless of whether the email matched an account, same
-    anti-enumeration behavior as the traditional view.
+    """POST /api/v1/auth/password-reset/ — same signed-token scheme as
+    shop/auth_views.forgot_password() (shop/password_reset.py: signed,
+    1-hour expiry, single-use via the password-hash fingerprint), so a
+    token minted here can be completed via either this API or the
+    traditional /account/reset-password/<token>/ page, and vice versa.
+    Always responds the same way regardless of whether the email matched
+    an account, same anti-enumeration behavior as the traditional view.
 
     The emailed link points at FRONTEND_BASE_URL (the Next.js app) rather
     than the traditional site's own reset page, since this endpoint exists
@@ -1641,6 +1658,8 @@ class PasswordResetRequestView(APIView):
 
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_password_reset'
 
     def post(self, request, *args, **kwargs):
         serializer = PasswordResetRequestSerializer(data=request.data)
@@ -1649,8 +1668,7 @@ class PasswordResetRequestView(APIView):
 
         user = User.objects.filter(email__iexact=email).first()
         if user:
-            token = uuid.uuid4().hex
-            cache.set(f'pwd_reset_{token}', user.id, 3600)
+            token = make_password_reset_token(user)
             reset_link = f'{settings.FRONTEND_BASE_URL}/reset-password/{token}/'
             send_resend_email(
                 to=email,
@@ -1678,11 +1696,16 @@ Angan Baari Team 🌱''',
 class PasswordResetConfirmView(APIView):
     """POST /api/v1/auth/password-reset-confirm/ — completes a reset
     started by either this API or the traditional forgot-password page
-    (same cache key). Does not log the user in afterward (matching
-    reset_password()'s own behavior of sending them back to log in)."""
+    (same signed token). Does not log the user in afterward (matching
+    reset_password()'s own behavior of sending them back to log in).
+    Revokes the user's API token: resetting the password is the standard
+    recovery action for a leaked token, so the old token must not
+    survive it."""
 
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_password_reset'
 
     def post(self, request, *args, **kwargs):
         serializer = PasswordResetConfirmSerializer(data=request.data)
@@ -1692,7 +1715,9 @@ class PasswordResetConfirmView(APIView):
         user = User.objects.get(id=data['user_id'])
         user.set_password(data['password'])
         user.save()
-        cache.delete(f"pwd_reset_{data['token']}")
+        # The signed token is single-use by construction (its password
+        # fingerprint no longer matches); revoke the API token too.
+        Token.objects.filter(user=user).delete()
 
         return Response({'status': 'ok', 'message': 'Password reset successfully.'})
 
@@ -2021,11 +2046,11 @@ class ProfileUpdateView(APIView):
 class ChangePasswordView(APIView):
     """POST /api/v1/profile/change-password/ -- validation matches
     change_password()'s PasswordChangeForm (correct old password, new1==
-    new2, Django's full password-validator chain). Doesn't rotate the
-    caller's token: a DRF token isn't derived from the password hash (unlike
-    a session, which update_session_auth_hash() has to specifically keep
-    alive after a password change), so it stays valid on its own -- same
-    "stay logged in" outcome, no extra step needed."""
+    new2, Django's full password-validator chain). Rotates the caller's
+    API token (old token deleted, new one returned in the response as
+    'token' for the frontend to store): a DRF token isn't derived from
+    the password hash, so without this a leaked token would survive the
+    password change that was meant to lock it out."""
 
     authentication_classes = [TokenAuthentication]
     permission_classes = [permissions.IsAuthenticated]
@@ -2037,8 +2062,13 @@ class ChangePasswordView(APIView):
         user = request.user
         user.set_password(serializer.validated_data['new_password1'])
         user.save()
+        Token.objects.filter(user=user).delete()
+        token = Token.objects.create(user=user)
 
-        return Response({'status': 'ok', 'message': 'Password changed successfully.'})
+        return Response({
+            'status': 'ok', 'message': 'Password changed successfully.',
+            'token': token.key,
+        })
 
 
 # ─── REPORTS DASHBOARD (staff, owner/manager role only) ──────────────

@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 from django.urls import reverse_lazy
@@ -10,6 +11,18 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.getenv('SECRET_KEY')
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
+
+
+def _env_bool(name, default):
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+# True only under `manage.py test` -- used below to keep the HTTPS
+# hardening defaults from breaking the test client's plain-HTTP requests.
+_RUNNING_TESTS = 'test' in sys.argv
 
 ALLOWED_HOSTS = ['anganbaari.pythonanywhere.com', '127.0.0.1', 'localhost']
 
@@ -112,6 +125,10 @@ UNFOLD = {
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # Serves STATIC_ROOT under gunicorn/VPS deploys (DEBUG=False) where no
+    # platform static layer exists; harmless on PythonAnywhere, which
+    # serves /static/ itself before Django ever sees the request.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     # Must run BEFORE corsheaders' CorsMiddleware: corsheaders short-circuits
     # *any* OPTIONS preflight globally (regardless of origin) before calling
     # down to the next middleware, so if it ran first it would swallow
@@ -192,6 +209,25 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 50,
+    # Scoped throttles (see throttle_classes/throttle_scope on the views in
+    # api/views.py): strict per-IP caps on the public auth endpoints so
+    # password guessing / reset-email spam / signup spam are bounded, and a
+    # looser cap on guest order creation + cart quotes so order spam is
+    # bounded without getting in a real shopper's way. Separate scopes per
+    # endpoint so e.g. logging in never eats into the signup budget.
+    # One TLS-terminating platform sits in front (PythonAnywhere / VPS
+    # reverse proxy), so the client IP for throttling is the last
+    # X-Forwarded-For entry. Without this, DRF keys throttles on the
+    # whole X-Forwarded-For header, which a client can spoof per-request
+    # to evade the caps below. Set NUM_PROXIES=0 if ever served directly.
+    'NUM_PROXIES': int(os.getenv('NUM_PROXIES', '1')),
+    'DEFAULT_THROTTLE_RATES': {
+        'auth_login': '10/min',
+        'auth_signup': '10/min',
+        'auth_password_reset': '10/min',
+        'orders': '30/min',
+        'cart_quote': '30/min',
+    },
 }
 
 ROOT_URLCONF = 'farmsite.urls'
@@ -264,9 +300,43 @@ STORAGES = {
         "BACKEND": "shop.imagekit_storage.ImageKitStorage",
     },
     "staticfiles": {
-        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+        # Compressed (not manifest) storage: WhiteNoise serves these, and
+        # the non-manifest variant never raises on a missing manifest
+        # entry when collectstatic hasn't run (local dev, tests).
+        "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
     },
 }
+
+# Matches the PK type the existing migrations already use for shop's
+# models (AutoField since migration 0003), so this silences models.W042
+# without generating a migration for every model. api's AppConfig keeps
+# its own BigAutoField default.
+DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
+
+# --- HTTPS hardening ---
+# On by default whenever DEBUG is off (i.e. production), each individually
+# overridable by env var -- e.g. set SECURE_SSL_REDIRECT=false if the
+# platform in front already forces HTTPS and redirecting here loops.
+# Defaults stay off under DEBUG and under `manage.py test`, where plain
+# HTTP is expected (local dev server, test client).
+_HTTPS_HARDENING_DEFAULT = not DEBUG and not _RUNNING_TESTS
+SECURE_SSL_REDIRECT = _env_bool('SECURE_SSL_REDIRECT', _HTTPS_HARDENING_DEFAULT)
+SESSION_COOKIE_SECURE = _env_bool('SESSION_COOKIE_SECURE', _HTTPS_HARDENING_DEFAULT)
+CSRF_COOKIE_SECURE = _env_bool('CSRF_COOKIE_SECURE', _HTTPS_HARDENING_DEFAULT)
+SECURE_HSTS_SECONDS = int(os.getenv(
+    'SECURE_HSTS_SECONDS', '31536000' if _HTTPS_HARDENING_DEFAULT else '0',
+))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool(
+    'SECURE_HSTS_INCLUDE_SUBDOMAINS', _HTTPS_HARDENING_DEFAULT,
+)
+# Not preloaded: preload is effectively irreversible and needs control of
+# the registrable domain, which the pythonanywhere.com subdomain isn't.
+SECURE_HSTS_PRELOAD = _env_bool('SECURE_HSTS_PRELOAD', False)
+# The deploy sits behind a TLS-terminating platform (PythonAnywhere, or a
+# VPS reverse proxy); trust its X-Forwarded-Proto so request.is_secure()
+# (and therefore SECURE_SSL_REDIRECT above) reflects the real scheme
+# instead of redirect-looping on the internal plain-HTTP hop.
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Auth settings
 LOGIN_URL = '/account/login/'

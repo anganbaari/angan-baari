@@ -5,8 +5,10 @@ from rest_framework.permissions import BasePermission
 
 
 class IsStaffUser(BasePermission):
-    """Same gate as @staff_member_required on the existing POS view —
-    session-authenticated staff account, not a token."""
+    """Staff accounts only (is_staff), however they authenticated --
+    session (the POS/reports views) or DRF token (the ABMS bridge in
+    shop/api_views.py + shop/costs_views.py). A customer account created
+    through public signup is never staff, so its token cannot pass."""
 
     def has_permission(self, request, view):
         return bool(request.user and request.user.is_authenticated and request.user.is_staff)

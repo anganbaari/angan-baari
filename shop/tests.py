@@ -612,12 +612,12 @@ class BundleItemReferenceWeightTests(TestCase):
 
 class CostSyncViewTests(TestCase):
     """POST /api/costs/sync/ -- ABMS's costEntries/assets bridge. Same
-    token auth as /api/inventory/movements/ (DRF's global
-    TokenAuthentication + IsAuthenticated -- any user's valid token)."""
+    token auth as /api/inventory/movements/, staff-only: the token must
+    belong to a staff account, not just any signed-up customer."""
 
     def setUp(self):
         self.client = APIClient()
-        self.user = User.objects.create_user('abms-bridge', password='pw')
+        self.user = User.objects.create_user('abms-bridge', password='pw', is_staff=True)
         self.token = Token.objects.create(user=self.user)
         self.url = reverse('api_costs_sync')
 
@@ -1734,7 +1734,7 @@ class PosBusinessDataTests(TestCase):
         self.assertIsNotNone(match)
         raw = match.group(1)
         self.assertNotIn('<script>', raw)
-        self.assertIn('\\u003c', raw)
+        self.assertIn('\\u003C', raw)  # Django json_script's escape spelling
         business = json.loads(raw)
         self.assertEqual(business['shopName'], '</script><script>alert(1)</script> & Sons')
 
@@ -2219,7 +2219,7 @@ class HiddenProductPosAndAbmsTests(TestCase):
         self.assertEqual(line.list_line_total, Decimal('400.00'))  # 2 @ catalogue 200
 
     def test_abms_endpoint_can_post_harvest_for_hidden_product(self):
-        abms_user = User.objects.create_user('abmsbridge', password='pw')
+        abms_user = User.objects.create_user('abmsbridge', password='pw', is_staff=True)
         token = Token.objects.create(user=abms_user)
         client = APIClient()
         client.credentials(HTTP_AUTHORIZATION=f'Token {token.key}')

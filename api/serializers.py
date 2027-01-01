@@ -1,10 +1,10 @@
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
-from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Q
 from rest_framework import serializers
 
 from shop.models import (
@@ -244,6 +244,51 @@ class PosUnlockSerializer(serializers.Serializer):
     pin = serializers.RegexField(regex=r'^\d{4}$', error_messages={'invalid': 'PIN must be exactly 4 digits.'})
 
 
+# Caps for public cart/order input. Without an upper bound a guest order
+# for qty=1,000,000 was accepted and wrote an InventoryMovement quantity
+# beyond DecimalField(max_digits=8, decimal_places=3), which then raised
+# decimal.InvalidOperation on every later stock read for that product.
+# 1000 units / 1000kg per line and 100 lines per cart are far above any
+# real order this shop takes, and shop.views additionally refuses to
+# write a movement quantity the field cannot hold.
+MAX_CART_LINES = 100
+MAX_LINE_QTY = 1000
+MAX_LINE_WEIGHT = Decimal('1000')
+
+
+def _validate_cart_lines(lines):
+    if len(lines) > MAX_CART_LINES:
+        raise serializers.ValidationError(
+            f'Too many items in cart (max {MAX_CART_LINES}).'
+        )
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        for qty_key in ('qty', 'quantity'):
+            raw_qty = line.get(qty_key)
+            if raw_qty is None or isinstance(raw_qty, bool):
+                continue
+            try:
+                qty = Decimal(str(raw_qty))
+            except (InvalidOperation, TypeError, ValueError):
+                continue  # unparseable qty keeps the views' default-to-1 behaviour
+            if qty.is_finite() and qty > MAX_LINE_QTY:
+                raise serializers.ValidationError(
+                    f'Quantity per item cannot exceed {MAX_LINE_QTY}.'
+                )
+        raw_weight = line.get('weight')
+        if raw_weight is not None and not isinstance(raw_weight, bool):
+            try:
+                weight = Decimal(str(raw_weight))
+            except (InvalidOperation, TypeError, ValueError):
+                continue  # invalid weight is a per-line error in the views
+            if weight.is_finite() and weight > MAX_LINE_WEIGHT:
+                raise serializers.ValidationError(
+                    f'Weight per item cannot exceed {MAX_LINE_WEIGHT}kg.'
+                )
+    return lines
+
+
 class OrderCreateSerializer(serializers.Serializer):
     """Input-shape validation only, mirroring checkout()'s POST fields plus
     an explicit cart line list (this API has no session cart to read from)."""
@@ -255,6 +300,9 @@ class OrderCreateSerializer(serializers.Serializer):
     message = serializers.CharField(required=False, allow_blank=True, default='')
     cart = serializers.ListField(child=serializers.DictField(), allow_empty=False)
 
+    def validate_cart(self, value):
+        return _validate_cart_lines(value)
+
 
 class CartQuoteInputSerializer(serializers.Serializer):
     """Input-shape validation only for POST /api/v1/cart/quote/ — same
@@ -262,6 +310,9 @@ class CartQuoteInputSerializer(serializers.Serializer):
     price field; the server is the only source of any price)."""
 
     lines = serializers.ListField(child=serializers.DictField(), allow_empty=False)
+
+    def validate_lines(self, value):
+        return _validate_cart_lines(value)
 
 
 class OrderStatusSerializer(serializers.ModelSerializer):
@@ -318,9 +369,10 @@ class OrderDetailSerializer(serializers.ModelSerializer):
 # ─── AUTH (token-based, cross-origin) ──────────────────────────
 # Same underlying user system as shop/auth_views.py (signup/login_view/
 # forgot_password/reset_password) — same auth.User table, username=email,
-# same create_user()/authenticate() calls, same cache-based reset-token
-# scheme (a token minted here is interchangeable with one minted by the
-# traditional /account/ views, and vice versa). This is a second, additive
+# same create_user()/authenticate() calls, same signed reset-token
+# scheme (shop/password_reset.py; a token minted here is
+# interchangeable with one minted by the traditional /account/ views,
+# and vice versa). This is a second, additive
 # entry point onto that one user system, not a parallel one. It differs
 # from the traditional views in one deliberate way: password strength is
 # checked with Django's own validate_password() (all 4
@@ -335,7 +387,10 @@ class SignupSerializer(serializers.Serializer):
     confirm_password = serializers.CharField(write_only=True)
 
     def validate_email(self, value):
-        if User.objects.filter(email__iexact=value).exists():
+        # Normalise to lowercase: username=email, and login must not depend
+        # on how the customer happened to capitalise at signup vs login.
+        value = value.strip().lower()
+        if User.objects.filter(Q(email__iexact=value) | Q(username__iexact=value)).exists():
             raise serializers.ValidationError('An account with this email already exists.')
         return value
 
@@ -354,7 +409,18 @@ class LoginSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True)
 
     def validate(self, data):
-        user = authenticate(username=data['email'], password=data['password'])
+        # Case-insensitive email lookup, then authenticate with the
+        # account's actual username -- covers accounts created before
+        # signup started lowercasing (username='Mixed@Example.com' must
+        # still log in as 'mixed@example.com').
+        email = data['email'].strip()
+        account = User.objects.filter(
+            Q(email__iexact=email) | Q(username__iexact=email),
+        ).order_by('id').first()
+        user = authenticate(
+            username=account.username if account else email,
+            password=data['password'],
+        )
         if not user:
             raise serializers.ValidationError('Invalid email or password.')
         data['user'] = user
@@ -375,11 +441,13 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
     confirm_password = serializers.CharField(write_only=True)
 
     def validate(self, data):
-        user_id = cache.get(f"pwd_reset_{data['token']}")
-        if not user_id:
+        from shop.password_reset import get_user_for_password_reset_token
+        reset_user = get_user_for_password_reset_token(data['token'])
+        if reset_user is None:
             raise serializers.ValidationError(
                 {'token': ['This reset link is invalid or has expired.']}
             )
+        user_id = reset_user.id
         if data['password'] != data['confirm_password']:
             raise serializers.ValidationError({'confirm_password': ['Passwords do not match.']})
         try:
@@ -472,7 +540,10 @@ class ProfileUpdateSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         request = self.context['request']
-        if User.objects.filter(email=value).exclude(id=request.user.id).exists():
+        value = value.strip().lower()
+        if User.objects.filter(
+            Q(email__iexact=value) | Q(username__iexact=value),
+        ).exclude(id=request.user.id).exists():
             raise serializers.ValidationError('Another account already uses that email.')
         return value
 

@@ -1,5 +1,7 @@
 from django.db import IntegrityError, transaction
 from rest_framework import generics, status
+
+from api.permissions import IsStaffUser
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from .models import Product, ProductVariant, InventoryMovement
@@ -29,7 +31,13 @@ class InventoryMovementCreateView(generics.CreateAPIView):
     201, no dedup/idempotency handling at all, and this is the ONLY path
     POS ever uses. A request WITH an abms_id gets retry-safe idempotency
     and conflict detection, mirroring CostEntry/CostSyncView
-    (shop/costs_views.py) -- this is for ABMS harvest/waste sync."""
+    (shop/costs_views.py) -- this is for ABMS harvest/waste sync.
+
+    Staff-only: public signup hands a DRF token to any customer, so the
+    global IsAuthenticated default is NOT a sufficient gate for writing
+    the inventory ledger -- the ABMS/POS token must belong to a staff
+    account."""
+    permission_classes = [IsStaffUser]
     queryset = InventoryMovement.objects.all()
     serializer_class = InventoryMovementSerializer
 
@@ -142,7 +150,9 @@ class CurrentStockView(APIView):
     """GET /api/inventory/stock/<product_id>/
     GET /api/inventory/stock/<product_id>/?variant=<variant_id>
     Returns current stock for a product, or for one specific variant
-    (fixed-weight animals)."""
+    (fixed-weight animals). Staff-only, same reason as
+    InventoryMovementCreateView above."""
+    permission_classes = [IsStaffUser]
 
     def get(self, request, product_id):
         try:

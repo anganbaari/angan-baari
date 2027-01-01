@@ -711,6 +711,23 @@ def create_inventory_movements_from_snapshot(cart_snapshot, movement_type, sourc
             if quantity <= 0:
                 continue
 
+            # InventoryMovement.quantity is DecimalField(max_digits=8,
+            # decimal_places=3): a larger value (e.g. from a guest order
+            # with a huge qty/weight, before the API caps existed) is
+            # stored by SQLite but raises decimal.InvalidOperation when
+            # read back, permanently breaking every stock read for the
+            # product. Never write a quantity the field cannot hold --
+            # skip the line on the website path, fail the sale on the
+            # strict POS path, same split as every other bad line here.
+            if quantity > Decimal('99999.999'):
+                if strict:
+                    from django.core.exceptions import ValidationError
+                    raise ValidationError(
+                        f'Quantity {quantity} for {product.name} exceeds the '
+                        'maximum recordable stock movement.'
+                    )
+                continue
+
             movement = InventoryMovement(
                 product=product,
                 variant=variant,
@@ -2199,7 +2216,6 @@ def pos_service_worker(request):
 def pos_view(request):
     """The shop POS screen. Staff-only (Django's own is_staff flag — same
     login as admin, no separate token/auth system needed)."""
-    import json
     from . import batch_report
     from .models import BusinessSettings, Category, CropBatch, Product, POSSale, get_live_coupons
 
@@ -2360,24 +2376,18 @@ def pos_view(request):
             'bank_transfer': vat_settings.bank_qr.url if vat_settings.bank_qr else '',
         },
     }
-    # Escaped the same way Django's own json_script() template filter
-    # escapes its output (django.utils.html._json_script_escapes) -- these
-    # values are free-text admin input (shop_name/address/footer etc.), so
-    # a literal "</script>" or "<" inside one must never be able to break
-    # out of the <script type="application/json"> block below. <
-    # etc. are plain JSON string escapes; JSON.parse() decodes them back
-    # to the literal character, so POS_BUSINESS's shape in JS is unchanged.
-    business_json_str = (
-        json.dumps(business_data)
-        .replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
-    )
-
+    # Passed as plain data and rendered with Django's json_script filter
+    # in pos.html, which escapes </script>/<>& -- product/category/coupon
+    # names and the business fields are free-text admin input, so a name
+    # containing "</script><script>..." must never break out of the JSON
+    # block in the staff POS page (the old |safe + json.dumps did not
+    # escape it).
     return render(request, 'pos.html', {
-        'products_json': json.dumps(products_data),
+        'products_data': products_data,
         'categories': categories,
-        'categories_json': json.dumps(categories),
-        'coupons_json': json.dumps(coupons_data),
-        'business_json': business_json_str,
+        'categories_data': categories,
+        'coupons_data': coupons_data,
+        'business_data': business_data,
         'payment_methods': POSSale.PAYMENT_METHOD_CHOICES,
         'is_vat_enabled': vat_settings.is_vat_enabled,
         'vat_rate': VAT_RATE,
