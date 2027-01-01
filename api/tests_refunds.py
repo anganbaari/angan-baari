@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from django.contrib import admin as django_admin
 from django.db.models import Sum
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -530,6 +530,9 @@ class RefundComboApiTests(RefundTestBase):
 # ─── Telegram best-effort ─────────────────────────────────────────
 
 class RefundTelegramApiTests(RefundTestBase):
+    # Telegram must be configured for this test: send_telegram() now
+    # early-returns (no HTTP attempt) when the token/chat id are unset.
+    @override_settings(TELEGRAM_BOT_TOKEN='test-token', TELEGRAM_CHAT_ID='12345')
     @patch('shop.emails.requests.post')
     def test_telegram_failure_does_not_block_refund(self, mock_post):
         mock_post.side_effect = Exception('Telegram is down')

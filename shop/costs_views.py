@@ -6,6 +6,8 @@ from django.utils.dateparse import parse_date, parse_datetime
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from api.permissions import IsStaffUser
+
 from .models import CostEntry, CostCentreProduct, CropBatch, FarmAsset, Product
 
 MAX_ENTRIES = 200
@@ -68,8 +70,8 @@ def _normalize_batch_payload(body):
 class CropBatchSyncView(APIView):
     """POST /api/costs/batches/sync/ -- ABMS pushes one crop batch document
     here (create, rename, or close it). Same token auth + CORS as
-    CostSyncView below -- see that class's own docstring for why neither
-    view declares its own authentication_classes/permission_classes.
+    CostSyncView below, and staff-only for the same reason (see that
+    class's docstring).
 
     Idempotent by abms_id, upserting a single batch per call (unlike
     CostSyncView's bulk entries/assets arrays -- ABMS only ever has one
@@ -93,6 +95,7 @@ class CropBatchSyncView(APIView):
     Accepts either spelling of every multi-word field (see
     BATCH_FIELD_ALIASES/_normalize_batch_payload above) -- ABMS's actual
     deployed client sends snake_case throughout."""
+    permission_classes = [IsStaffUser]
 
     def post(self, request):
         body = request.data
@@ -180,9 +183,10 @@ class CostSyncView(APIView):
     """POST /api/costs/sync/ — ABMS (js/costs.js) pushes its costEntries/
     assets Firestore documents here. Deliberately placed next to, not
     under, /api/inventory/movements/'s /api/v1/ sibling: same token auth
-    (DRF's global TokenAuthentication + IsAuthenticated — no override
-    declared here, exactly like shop.api_views.InventoryMovementCreateView)
-    and the same CORS_ALLOWED_ORIGINS entry for https://angan-baari.web.app
+    as shop.api_views.InventoryMovementCreateView, staff-only included
+    (public signup gives any customer a token, so IsAuthenticated alone
+    would let anyone write cost data), and the same CORS_ALLOWED_ORIGINS
+    entry for https://angan-baari.web.app
     (django-cors-headers applies that list to every path, not just
     /api/inventory/, since CORS_URLS_REGEX is unset) — no new secret, no
     new CORS config.
@@ -191,6 +195,7 @@ class CostSyncView(APIView):
     inside its own transaction.atomic() savepoint, so one malformed item
     in a batch can't roll back the rest — it just reports its own
     "error" status and the batch continues."""
+    permission_classes = [IsStaffUser]
 
     def post(self, request):
         body = request.data

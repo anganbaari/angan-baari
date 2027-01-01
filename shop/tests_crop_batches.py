@@ -31,7 +31,7 @@ class CropBatchSyncViewTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.user = User.objects.create_user('abms-batch-bridge', password='pw')
+        self.user = User.objects.create_user('abms-batch-bridge', password='pw', is_staff=True)
         self.token = Token.objects.create(user=self.user)
         self.url = reverse('api_costs_batches_sync')
         self.category = Category.objects.create(name='Batch Sync Test', order=1)
@@ -185,7 +185,7 @@ class CostSyncBatchCodeTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.user = User.objects.create_user('abms-cost-batch-bridge', password='pw')
+        self.user = User.objects.create_user('abms-cost-batch-bridge', password='pw', is_staff=True)
         self.token = Token.objects.create(user=self.user)
         self.url = reverse('api_costs_sync')
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token.key}')
@@ -247,7 +247,7 @@ class InventoryMovementBatchCodeTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.user = User.objects.create_user('abms-harvest-bridge', password='pw')
+        self.user = User.objects.create_user('abms-harvest-bridge', password='pw', is_staff=True)
         self.token = Token.objects.create(user=self.user)
         self.url = reverse('api_inventory_movement_create')
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token.key}')
@@ -745,7 +745,7 @@ class InventoryMovementAbmsIdempotencyTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.user = User.objects.create_user('abms-sync-bridge', password='pw')
+        self.user = User.objects.create_user('abms-sync-bridge', password='pw', is_staff=True)
         self.token = Token.objects.create(user=self.user)
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token.key}')
         self.url = reverse('api_inventory_movement_create')

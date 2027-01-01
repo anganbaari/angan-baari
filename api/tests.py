@@ -3067,19 +3067,26 @@ class AuthApiTests(ApiTestBase):
 
     def test_password_reset_confirm_with_valid_token(self):
         user = User.objects.create_user(username='reset@example.com', email='reset@example.com', password='old-password-1')
-        cache.set('pwd_reset_test-token-abc', user.id, 3600)
+        from shop.password_reset import make_password_reset_token
+        reset_token = make_password_reset_token(user)
 
         response = self.client.post(
             reverse('v1_auth_password_reset_confirm'),
-            {'token': 'test-token-abc', 'password': 'brand-new-p4ssword', 'confirm_password': 'brand-new-p4ssword'},
+            {'token': reset_token, 'password': 'brand-new-p4ssword', 'confirm_password': 'brand-new-p4ssword'},
             format='json',
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
 
         user.refresh_from_db()
         self.assertTrue(user.check_password('brand-new-p4ssword'))
-        # Token is single-use -- consumed on success.
-        self.assertIsNone(cache.get('pwd_reset_test-token-abc'))
+        # Token is single-use -- replaying the same link now fails (its
+        # password fingerprint no longer matches the changed password).
+        replay = self.client.post(
+            reverse('v1_auth_password_reset_confirm'),
+            {'token': reset_token, 'password': 'another-p4ssword', 'confirm_password': 'another-p4ssword'},
+            format='json',
+        )
+        self.assertEqual(replay.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_password_reset_confirm_with_invalid_token(self):
         response = self.client.post(
@@ -3092,11 +3099,11 @@ class AuthApiTests(ApiTestBase):
 
     def test_password_reset_confirm_rejects_mismatched_passwords(self):
         user = User.objects.create_user(username='reset2@example.com', email='reset2@example.com', password='old-password-1')
-        cache.set('pwd_reset_test-token-xyz', user.id, 3600)
+        from shop.password_reset import make_password_reset_token
 
         response = self.client.post(
             reverse('v1_auth_password_reset_confirm'),
-            {'token': 'test-token-xyz', 'password': 'brand-new-p4ssword', 'confirm_password': 'does-not-match'},
+            {'token': make_password_reset_token(user), 'password': 'brand-new-p4ssword', 'confirm_password': 'does-not-match'},
             format='json',
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -3448,8 +3455,12 @@ class ProfileUpdateApiTests(ProfileApiTestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         self.owner.refresh_from_db()
         self.assertTrue(self.owner.check_password('a-strong-p4ssword'))
-        # Token stays valid -- no session to keep alive, nothing to rotate.
-        self.assertTrue(Token.objects.filter(user=self.owner, key=self.owner_token.key).exists())
+        # Token is rotated: the old (possibly leaked) token is revoked and
+        # a fresh one is returned for the frontend to store.
+        self.assertFalse(Token.objects.filter(user=self.owner, key=self.owner_token.key).exists())
+        self.assertTrue(response.data['token'])
+        self.assertNotEqual(response.data['token'], self.owner_token.key)
+        self.assertTrue(Token.objects.filter(user=self.owner, key=response.data['token']).exists())
 
     def test_change_password_rejects_wrong_old_password(self):
         self.authenticate_as_owner()

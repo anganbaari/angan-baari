@@ -1448,10 +1448,10 @@
 
     <div id="posToast"></div>
 
-    <script id="posProductsData" type="application/json">{{ products_json|safe }}</script>
-    <script id="posCategoriesData" type="application/json">{{ categories_json|safe }}</script>
-    <script id="posCouponsData" type="application/json">{{ coupons_json|safe }}</script>
-    <script id="posBusinessData" type="application/json">{{ business_json|safe }}</script>
+    {{ products_data|json_script:"posProductsData" }}
+    {{ categories_data|json_script:"posCategoriesData" }}
+    {{ coupons_data|json_script:"posCouponsData" }}
+    {{ business_data|json_script:"posBusinessData" }}
     <script src="{% static 'js/pos-offline-queue.js' %}"></script>
     <script>
         const PRODUCTS = JSON.parse(document.getElementById('posProductsData').textContent);

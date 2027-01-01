@@ -18,6 +18,12 @@ def send_telegram(message, raise_on_failure=False):
     dismissing an offline sale-queue entry destroys its only server-side
     trace, so the caller needs to know definitively whether this report
     actually reached Telegram, not have the request "succeed" either way."""
+    if not getattr(settings, 'TELEGRAM_BOT_TOKEN', None) or not getattr(settings, 'TELEGRAM_CHAT_ID', None):
+        # Unconfigured (local dev, tests, a deploy without Telegram): don't
+        # POST to a botNone URL and eat the timeout on every order/signup.
+        if raise_on_failure:
+            raise RuntimeError('Telegram is not configured (TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID unset).')
+        return
     try:
         token = settings.TELEGRAM_BOT_TOKEN
         chat_id = settings.TELEGRAM_CHAT_ID
@@ -35,6 +41,11 @@ def send_telegram(message, raise_on_failure=False):
 
 def send_resend_email(to, subject, body):
     """Send an email via Resend API."""
+    if not getattr(settings, 'RESEND_API_KEY', None):
+        # Unconfigured: skip instead of POSTing with "Bearer None" and
+        # eating the 10s timeout synchronously in the caller's request.
+        logger.warning('send_resend_email: RESEND_API_KEY unset, skipping email to %s', to)
+        return
     try:
         response = requests.post(
             'https://api.resend.com/emails',
@@ -66,6 +77,9 @@ def send_newsletter_campaign(subject, body, subscribers):
     personalized with the subscriber's name and ends with a real,
     subscriber-specific unsubscribe link. Returns the number of subscribers
     the campaign was submitted for."""
+    if not getattr(settings, 'RESEND_API_KEY', None):
+        logger.warning('send_newsletter_campaign: RESEND_API_KEY unset, skipping campaign')
+        return 0
     subscribers = list(subscribers)
     sent_count = 0
     BATCH_SIZE = 100
