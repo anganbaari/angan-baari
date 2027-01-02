@@ -12,6 +12,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.getenv('SECRET_KEY')
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
 
+# POS PIN hash pepper (UserProfile.set_pin/check_pin, shop/models.py). Unset
+# by default, so those methods fall back to SECRET_KEY exactly as before
+# this setting existed -- nothing changes in behaviour until this is
+# actually set in the environment. Once set, rotating SECRET_KEY alone no
+# longer invalidates every staff PIN; rotating THIS value does.
+PIN_HASH_SECRET = os.environ.get('PIN_HASH_SECRET')
+
 
 def _env_bool(name, default):
     raw = os.getenv(name)
@@ -190,7 +197,13 @@ API_V1_CORS_ALLOWED_ORIGINS = [
 # password-reset email sent from api/views.py's PasswordResetRequestView.
 # Single value (not a list like API_V1_CORS_ALLOWED_ORIGINS above), since a
 # reset link can only point at one place. No trailing slash.
-FRONTEND_BASE_URL = os.getenv('FRONTEND_BASE_URL', 'https://angan-baari-shop.vercel.app')
+FRONTEND_BASE_URL = os.getenv('FRONTEND_BASE_URL', 'https://shop.anganbaari.com')
+
+# This Django site's own base URL, for links that must point back at this
+# site itself (not the Next.js frontend above) -- e.g. the cancel-order link
+# in shop/emails.py's send_order_received_email(). Same env-driven
+# convention as FRONTEND_BASE_URL/STOREFRONT_URL above. No trailing slash.
+SITE_BASE_URL = os.getenv('SITE_BASE_URL', 'https://anganbaari.com')
 
 # Storefront links switch (Phase 1 -- links only, no redirects): when set,
 # shop/templatetags/storefront_tags.py's {% storefront_link %} tag points

@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.shortcuts import render, redirect
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
@@ -55,7 +56,7 @@ Your account has been created successfully.
 You can now track your orders and shop easily.
 
 🛒 Start shopping:
-https://anganbaari.pythonanywhere.com/shop/
+{settings.FRONTEND_BASE_URL}/
 
 📱 Questions? WhatsApp us:
 https://wa.me/9779821497981
@@ -193,7 +194,7 @@ def forgot_password(request):
             # no per-process cache, so the link works whichever worker
             # serves the reset-confirm request.
             token = make_password_reset_token(user)
-            reset_link = f'https://anganbaari.pythonanywhere.com/account/reset-password/{token}/'
+            reset_link = f'{settings.SITE_BASE_URL}/account/reset-password/{token}/'
             send_resend_email(
                 to=email,
                 subject='🔑 Reset Your Password — Angan Baari',

@@ -1593,7 +1593,7 @@ Your account has been created successfully.
 You can now track your orders and shop easily.
 
 🛒 Start shopping:
-https://anganbaari.pythonanywhere.com/shop/
+{settings.FRONTEND_BASE_URL}/
 
 📱 Questions? WhatsApp us:
 https://wa.me/9779821497981

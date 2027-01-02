@@ -89,7 +89,7 @@ def send_newsletter_campaign(subject, body, subscribers):
         payload = []
 
         for subscriber in chunk:
-            unsubscribe_link = f"https://anganbaari.pythonanywhere.com/newsletter/unsubscribe/{subscriber.unsubscribe_token}/"
+            unsubscribe_link = f"{settings.SITE_BASE_URL}/newsletter/unsubscribe/{subscriber.unsubscribe_token}/"
             greeting = f"नमस्ते {subscriber.name}! 🌿" if subscriber.name else "नमस्ते! 🌿"
 
             full_body = f"""{greeting}
@@ -134,7 +134,8 @@ No longer want these emails? Unsubscribe here:
 
 
 def send_order_received_email(order):
-    cancel_link = f"https://anganbaari.pythonanywhere.com/cancel/{order.cancel_token}/"
+    cancel_link = f"{settings.SITE_BASE_URL}/cancel/{order.cancel_token}/"
+    admin_link = f"{settings.SITE_BASE_URL}/admin/shop/productorder/"
 
     # Telegram notification to admin
     send_telegram(f"""🆕 <b>New Order Received!</b>
@@ -149,7 +150,7 @@ Product   : {order.product_interest}
 Address   : {order.address}
 Message   : {order.message or 'None'}
 ━━━━━━━━━━━━━━━━━━━━
-🔗 Admin: https://anganbaari.pythonanywhere.com/admin/shop/productorder/""")
+🔗 Admin: {admin_link}""")
 
     # Email to customer
     if order.email:
@@ -203,7 +204,7 @@ Ordered at: {order.ordered_at}
 ━━━━━━━━━━━━━━━━━━━━━━
 
 Go to admin panel to confirm:
-https://anganbaari.pythonanywhere.com/admin/shop/productorder/'''
+{admin_link}'''
     )
 
 
@@ -273,7 +274,7 @@ Thank you for choosing Angan Baari!
 We hope you enjoy your fresh organic products. 🌱
 
 Please share your feedback:
-https://anganbaari.pythonanywhere.com
+{settings.SITE_BASE_URL}
 
 With love,
 Angan Baari Team 🌱
@@ -325,7 +326,7 @@ Status    : ❌ Cancelled
 ━━━━━━━━━━━━━━━━━━━━━━
 
 Want to place a new order?
-https://anganbaari.pythonanywhere.com
+{settings.FRONTEND_BASE_URL}
 
 📱 Questions? WhatsApp us:
 https://wa.me/9779821497981

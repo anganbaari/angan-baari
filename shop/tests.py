@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -15,10 +15,11 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
 from .admin import UserProfileInlineForm
+from .emails import send_order_received_email
 from .models import (
     BundleItem, BusinessSettings, Category, CostEntry, Coupon, CreditTransaction, Customer, FarmAsset,
-    InventoryMovement, ContactMessage, NewsletterSubscriber, Offer, POSSale, Product, ProductSellingUnit,
-    ProductVariant, PurchaseBatch, UserProfile,
+    InventoryMovement, ContactMessage, NewsletterSubscriber, Offer, POSSale, Product, ProductOrder,
+    ProductSellingUnit, ProductVariant, PurchaseBatch, UserProfile,
 )
 from .views import create_pos_sale, POSSaleValidationError
 from .stock import get_stock_table_rows
@@ -93,6 +94,165 @@ class NewsletterSignupEmailTests(TestCase):
         })
 
         self.assertEqual(response.status_code, 302)
+
+
+class OrderReceivedEmailCancelLinkTests(TestCase):
+    """send_order_received_email() used to hard-code the PythonAnywhere
+    domain for the cancel link; it must now build that link from
+    settings.SITE_BASE_URL (env-driven, defaults to https://anganbaari.com)
+    so it automatically points at wherever this Django site actually is."""
+
+    def setUp(self):
+        self.order = ProductOrder.objects.create(
+            name='Test Customer', email='customer@example.com', phone='9800000000',
+            address='Bhulka Danda', product_interest='Mangoes', cancel_token='tok123',
+        )
+
+    @patch('shop.emails.send_resend_email')
+    @patch('shop.emails.send_telegram')
+    def test_cancel_link_starts_with_site_base_url(self, mock_send_telegram, mock_send_resend_email):
+        from django.conf import settings
+
+        send_order_received_email(self.order)
+
+        customer_call = mock_send_resend_email.call_args_list[0]
+        body = customer_call.kwargs['body']
+        self.assertIn(f'{settings.SITE_BASE_URL}/cancel/{self.order.cancel_token}/', body)
+        self.assertNotIn('pythonanywhere.com', body)
+
+    @override_settings(SITE_BASE_URL='https://staging.example.com')
+    @patch('shop.emails.send_resend_email')
+    @patch('shop.emails.send_telegram')
+    def test_cancel_link_follows_overridden_site_base_url(self, mock_send_telegram, mock_send_resend_email):
+        send_order_received_email(self.order)
+
+        customer_call = mock_send_resend_email.call_args_list[0]
+        body = customer_call.kwargs['body']
+        self.assertIn('https://staging.example.com/cancel/tok123/', body)
+
+
+class PinHashSecretRotationTests(TestCase):
+    """UserProfile.set_pin/check_pin fall back to SECRET_KEY only when
+    PIN_HASH_SECRET is unset. Once PIN_HASH_SECRET IS set, it -- not
+    SECRET_KEY -- is the pepper a PIN actually depends on, so rotating
+    SECRET_KEY alone must no longer break existing PINs, while rotating
+    PIN_HASH_SECRET itself must."""
+
+    def setUp(self):
+        self.user = User.objects.create_user('staffer', password='pw', is_staff=True)
+        self.profile = UserProfile.objects.create(user=self.user, role='cashier')
+        with override_settings(PIN_HASH_SECRET='pepper-one'):
+            self.profile.set_pin('1234')
+            self.profile.save()
+
+    def test_pin_still_verifies_after_secret_key_changes(self):
+        with override_settings(PIN_HASH_SECRET='pepper-one', SECRET_KEY='a-different-secret-key'):
+            self.assertTrue(self.profile.check_pin('1234'))
+
+    def test_pin_fails_to_verify_after_pin_hash_secret_changes(self):
+        with override_settings(PIN_HASH_SECRET='pepper-two'):
+            self.assertFalse(self.profile.check_pin('1234'))
+
+
+class NewsletterUnsubscribeLinkTests(TestCase):
+    """send_newsletter_campaign() used to hard-code the PythonAnywhere domain
+    for each subscriber's unsubscribe link; it must now build that link from
+    settings.SITE_BASE_URL, same as the order-received cancel link above."""
+
+    def setUp(self):
+        self.subscriber = NewsletterSubscriber.objects.create(
+            email='subscriber@example.com', name='Subscriber', unsubscribe_token='unsub123',
+        )
+
+    @override_settings(RESEND_API_KEY='test-key')
+    @patch('shop.emails.requests.post')
+    def test_unsubscribe_link_starts_with_site_base_url(self, mock_post):
+        from django.conf import settings
+        from .emails import send_newsletter_campaign
+
+        mock_post.return_value.status_code = 200
+
+        send_newsletter_campaign('Subject', 'Body', NewsletterSubscriber.objects.filter(pk=self.subscriber.pk))
+
+        sent_body = mock_post.call_args.kwargs['json'][0]['text']
+        self.assertIn(f'{settings.SITE_BASE_URL}/newsletter/unsubscribe/{self.subscriber.unsubscribe_token}/', sent_body)
+        self.assertNotIn('pythonanywhere.com', sent_body)
+
+    @override_settings(RESEND_API_KEY='test-key', SITE_BASE_URL='https://staging.example.com')
+    @patch('shop.emails.requests.post')
+    def test_unsubscribe_link_follows_overridden_site_base_url(self, mock_post):
+        from .emails import send_newsletter_campaign
+
+        mock_post.return_value.status_code = 200
+
+        send_newsletter_campaign('Subject', 'Body', NewsletterSubscriber.objects.filter(pk=self.subscriber.pk))
+
+        sent_body = mock_post.call_args.kwargs['json'][0]['text']
+        self.assertIn('https://staging.example.com/newsletter/unsubscribe/unsub123/', sent_body)
+
+
+class LegacyPasswordResetLinkTests(TestCase):
+    """auth_views.forgot_password() used to hard-code the PythonAnywhere
+    domain for the reset link; it must now build that link from
+    settings.SITE_BASE_URL."""
+
+    def setUp(self):
+        self.user = User.objects.create_user('resetuser', email='reset@example.com', password='pw')
+
+    @patch('shop.auth_views.send_resend_email')
+    def test_reset_link_starts_with_site_base_url(self, mock_send_resend_email):
+        from django.conf import settings
+
+        self.client.post(reverse('forgot_password'), {'email': 'reset@example.com'})
+
+        body = mock_send_resend_email.call_args.kwargs['body']
+        self.assertIn(f'{settings.SITE_BASE_URL}/account/reset-password/', body)
+        self.assertNotIn('pythonanywhere.com', body)
+
+    @override_settings(SITE_BASE_URL='https://staging.example.com')
+    @patch('shop.auth_views.send_resend_email')
+    def test_reset_link_follows_overridden_site_base_url(self, mock_send_resend_email):
+        self.client.post(reverse('forgot_password'), {'email': 'reset@example.com'})
+
+        body = mock_send_resend_email.call_args.kwargs['body']
+        self.assertIn('https://staging.example.com/account/reset-password/', body)
+
+
+class WelcomeEmailStorefrontLinkTests(TestCase):
+    """Both signup paths' welcome email used to link to {FRONTEND_BASE_URL}/shop/,
+    but the Next.js storefront has no /shop/ route -- its shop listing is at
+    '/' (see _SIMPLE_LINKS['shop'] in shop/templatetags/storefront_tags.py,
+    which maps 'shop' to Vercel path '/'). Both api.views.SignupView and the
+    legacy shop.auth_views.signup() must link to FRONTEND_BASE_URL's root."""
+
+    @patch('api.views.send_resend_email')
+    def test_api_signup_welcome_email_links_to_storefront_root(self, mock_send_resend_email):
+        from django.conf import settings
+        from rest_framework.test import APIClient
+        from django.urls import reverse
+
+        client = APIClient()
+        client.post(reverse('v1_auth_signup'), {
+            'name': 'Test User', 'email': 'apiuser@example.com',
+            'password': 'a-strong-password', 'confirm_password': 'a-strong-password',
+        }, format='json')
+
+        body = mock_send_resend_email.call_args.kwargs['body']
+        self.assertIn(f'{settings.FRONTEND_BASE_URL}/\n', body)
+        self.assertNotIn(f'{settings.FRONTEND_BASE_URL}/shop/', body)
+
+    @patch('shop.auth_views.send_resend_email')
+    def test_legacy_signup_welcome_email_links_to_storefront_root(self, mock_send_resend_email):
+        from django.conf import settings
+
+        self.client.post(reverse('signup'), {
+            'name': 'Test User', 'email': 'legacyuser@example.com',
+            'password': 'a-strong-password', 'confirm_password': 'a-strong-password',
+        })
+
+        body = mock_send_resend_email.call_args.kwargs['body']
+        self.assertIn(f'{settings.FRONTEND_BASE_URL}/\n', body)
+        self.assertNotIn(f'{settings.FRONTEND_BASE_URL}/shop/', body)
 
 
 class UserProfileInlineFormTests(TestCase):

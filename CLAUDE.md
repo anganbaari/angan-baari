@@ -573,6 +573,10 @@ customer lookup, offers/combos, and coupon gating.
     either way. Cached hashes expire after 7 days without a fresh online
     unlock (`POS_OFFLINE_PIN_EXPIRY_MS`), after which offline unlock for
     that operator stops working until they unlock online again.
+  - **PIN hashes depend on `PIN_HASH_SECRET` (falling back to `SECRET_KEY`
+    if unset)** — never change either in production without re-setting
+    every operator's PIN afterward, or every existing PIN silently stops
+    verifying.
   - Surviving a Logout/lock is intentional, same reasoning as the queue
     surviving it above — if it were purged on lock, offline unlock would
     stop working for literally everyone the first time anyone locks the
